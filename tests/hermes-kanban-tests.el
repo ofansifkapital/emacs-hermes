@@ -97,7 +97,7 @@ retirement; NATIVE uses recursive minibuffers rather than canned answers."
               ('t
                (hermes-kanban-mode)
                (setq hermes-kanban--slug "work"
-                     tabulated-list-entries '(("task/a" ["running" "0" "-" "task/a" "Task"])))
+                     tabulated-list-entries '(("task/a" ["running" "0" "-" "-" "task/a" "Task"])))
                (tabulated-list-print) (goto-char (point-min))))
             (condition-case err
                 (call-interactively (if terminate #'hermes-kanban-terminate-run #'hermes-kanban-create-board))
@@ -156,7 +156,8 @@ retirement; NATIVE uses recursive minibuffers rather than canned answers."
 
 (defconst hermes-kanban-test--siblings
   '(hermes-kanban-rename-board hermes-kanban-set-status
-    hermes-kanban-change-assignee hermes-kanban-comment hermes-kanban-reclaim
+    hermes-kanban-change-assignee hermes-kanban-set-effort
+    hermes-kanban-comment hermes-kanban-reclaim
     hermes-kanban-create-board hermes-kanban-create-task
     hermes-kanban-create-triage-task hermes-kanban-terminate-run))
 
@@ -264,7 +265,9 @@ PHASE is a reader number, `auth', `receipt', or `readback'."
                      (funcall reader completion-reader
                               (if (equal (car args) "Hermes instance: ")
                                   (if (= (cl-incf choices) 1) "a" "b")
-                                (if (eq command 'hermes-kanban-set-status) "done" "worker")) args))))
+                                (cond ((eq command 'hermes-kanban-set-status) "done")
+          ((eq command 'hermes-kanban-set-effort) "max")
+          (t "worker"))) args))))
           (with-current-buffer origin
             (if (memq command '(hermes-kanban-rename-board hermes-kanban-create-board))
                 (progn (hermes-kanban-boards-mode)
@@ -272,7 +275,7 @@ PHASE is a reader number, `auth', `receipt', or `readback'."
                              (hermes-kanban--board-rows '(((slug . "work") (name . "Work"))))))
               (hermes-kanban-mode)
               (setq hermes-kanban--slug "work"
-                    tabulated-list-entries '(("task/a" ["todo" "0" "-" "task/a" "Task"]))))
+                    tabulated-list-entries '(("task/a" ["todo" "0" "-" "-" "task/a" "Task"]))))
             (unless (memq legacy '(unowned multiple)) (hermes-buffer--claim major-mode))
             (unless legacy (setq hermes-instance (car hermes-instances)))
             (tabulated-list-print) (goto-char (point-min))
@@ -317,6 +320,7 @@ PHASE is a reader number, `auth', `receipt', or `readback'."
                   ('hermes-kanban-rename-board '("/boards/work" "PATCH" "{\"name\":\"renamed\"}"))
                   ('hermes-kanban-set-status '("/tasks/task%2Fa?board=work" "PATCH" "{\"status\":\"done\"}"))
                   ('hermes-kanban-change-assignee '("/tasks/task%2Fa?board=work" "PATCH" "{\"assignee\":\"worker\"}"))
+                  ('hermes-kanban-set-effort '("/tasks/task%2Fa?board=work" "PATCH" "{\"reasoning_effort\":\"max\"}"))
                   ('hermes-kanban-comment '("/tasks/task%2Fa/comments?board=work" "POST" "{\"body\":\"body α\\nnext\"}"))
                   ('hermes-kanban-reclaim '("/tasks/task%2Fa/reclaim?board=work" "POST" "{\"reason\":\"renamed\"}"))
                   ('hermes-kanban-create-board '("/boards" "POST" "{\"slug\":\"renamed\",\"name\":\"renamed\",\"switch\":false}"))
@@ -485,7 +489,7 @@ READBACK retains the real board refresh."
                         (hermes-kanban--board-rows '(((slug . "work") (name . "Work"))))))
               (hermes-kanban-mode)
               (setq hermes-kanban--slug "work"
-                    tabulated-list-entries '(("task/a" ["todo" "0" "-" "task/a" "Old title"]))))
+                    tabulated-list-entries '(("task/a" ["todo" "0" "-" "-" "task/a" "Old title"]))))
             (tabulated-list-print)
             (goto-char (point-min))
             (condition-case nil
@@ -990,8 +994,10 @@ READBACK retains the real board refresh."
     (should (eq (get-text-property 0 'face (aref entry 2))
                 'hermes-browser-assignee))
     (should (eq (get-text-property 0 'face (aref entry 3))
-                'hermes-browser-identifier))
+                'hermes-browser-assignee))
     (should (eq (get-text-property 0 'face (aref entry 4))
+                'hermes-browser-identifier))
+    (should (eq (get-text-property 0 'face (aref entry 5))
                 'hermes-browser-title))
     (should (equal (get-text-property 0 'face (aref diagnostic-entry 0))
                    '(hermes-browser-error hermes-browser-severity)))
@@ -1018,16 +1024,17 @@ READBACK retains the real board refresh."
       (should (>= (cadr (aref boards 1)) 1))
       (should (>= (cadr (aref tasks 0)) 1))
       (should (>= (cadr (aref tasks 1)) 1))
-      (should (>= (cadr (aref tasks 3)) 1))
-      (should (<= (cadr (aref tasks 4))
+      (should (>= (cadr (aref tasks 4)) 1))
+      (should (<= (cadr (aref tasks 5))
                   hermes-kanban--task-title-column-max-width))
       (when (>= width 60)
         (should (>= (cadr (aref boards 1)) 12))
         (should (>= (cadr (aref boards 3)) 4))
         (should (>= (cadr (aref tasks 0)) 6))
         (should (>= (cadr (aref tasks 2)) 10))
-        (should (>= (cadr (aref tasks 3)) 10))
-        (should (>= (cadr (aref tasks 4)) 20)))))
+        (should (>= (cadr (aref tasks 3)) 7))
+        (should (>= (cadr (aref tasks 4)) 10))
+        (should (>= (cadr (aref tasks 5)) 20)))))
   (let ((narrow-boards (hermes-kanban--boards-tabulated-list-format 50))
         (wide-boards (hermes-kanban--boards-tabulated-list-format 120))
         (narrow-tasks (hermes-kanban--tasks-tabulated-list-format 50))
@@ -1038,9 +1045,10 @@ READBACK retains the real board refresh."
                (cadr (aref wide-boards 3))))
     (should (< (cadr (aref narrow-tasks 2))
                (cadr (aref wide-tasks 2))))
-    (should (< (cadr (aref narrow-tasks 4))
-               (cadr (aref wide-tasks 4))))
-    (should (= (cadr (aref (hermes-kanban--tasks-tabulated-list-format 200) 4))
+    (should (< (cadr (aref narrow-tasks 5))
+               (cadr (aref wide-tasks 5))))
+    (should (= (cadr (aref narrow-tasks 3)) (cadr (aref wide-tasks 3))))
+    (should (= (cadr (aref (hermes-kanban--tasks-tabulated-list-format 200) 5))
                hermes-kanban--task-title-column-max-width))))
 
 (ert-deftest hermes-kanban-window-size-change-recomputes-format ()
@@ -1065,7 +1073,7 @@ READBACK retains the real board refresh."
                   (if (derived-mode-p 'hermes-kanban-boards-mode)
                       (should (= total 120))
                     (should (<= total 120))
-                    (should (<= (cadr (aref tabulated-list-format 4))
+                    (should (<= (cadr (aref tabulated-list-format 5))
                                 hermes-kanban--task-title-column-max-width)))))))
         (kill-buffer buffer)))))
 
@@ -1106,8 +1114,24 @@ READBACK retains the real board refresh."
                      "todo")))
     (should (equal (aref (cadr (car rows)) 1) "2"))
     (should (equal (aref (cadr (car rows)) 2) "elisp-dev"))
-    (should (equal (aref (cadr (car rows)) 3) "t1"))
-    (should (equal (aref (cadr (car rows)) 4) title))))
+    (should (equal (aref (cadr (car rows)) 3) "-"))
+    (should (equal (aref (cadr (car rows)) 4) "t1"))
+    (should (equal (aref (cadr (car rows)) 5) title))))
+
+(ert-deftest hermes-kanban-task-rows-show-effort ()
+  "The Effort cell carries the task's reasoning effort or a dash."
+  (let ((rows (hermes-kanban--task-rows
+               '(((name . "todo")
+                  (tasks . (((id . "a") (status . "todo") (priority . 0)
+                             (reasoning_effort . "minimal") (title . "A")
+                             (created_at . 2))
+                            ((id . "b") (status . "todo") (priority . 0)
+                             (reasoning_effort . nil) (title . "B")
+                             (created_at . 1)))))))))
+    (dolist (row rows)
+      (let ((cells (cadr row)))
+        (should (equal (substring-no-properties (aref cells 3))
+                       (if (equal (car row) "a") "minimal" "-")))))))
 
 (ert-deftest hermes-kanban-task-rows-sort-newest-first ()
   "Task rows are sorted by `created_at' descending across all status columns."
@@ -1505,8 +1529,8 @@ READBACK retains the real board refresh."
                         tabulated-list-format)
                        80))
             (should (>= (cadr (aref tabulated-list-format 0)) 6))
-            (should (>= (cadr (aref tabulated-list-format 3)) 10))
-            (should (>= (cadr (aref tabulated-list-format 4)) 20))
+            (should (>= (cadr (aref tabulated-list-format 4)) 10))
+            (should (>= (cadr (aref tabulated-list-format 5)) 20))
             (should (equal (caar tabulated-list-entries) "t1"))
             (should (eq hermes-kanban--orchestration-mode 'auto))
             (should (string-match-p
@@ -2546,8 +2570,8 @@ Incomplete header-shaped blocks that the fontifier rejects are skipped."
             (hermes-browser--own-instance '("first" . "http://first.invalid"))
             (setq hermes-kanban--slug "first-board"
                   tabulated-list-entries
-                  '(("other" ["todo" "0" "worker" "other" "Other"])
-                    ("task" ["todo" "0" "worker" "task" "Original"])))
+                  '(("other" ["todo" "0" "worker" "-" "other" "Other"])
+                    ("task" ["todo" "0" "worker" "-" "task" "Original"])))
             (tabulated-list-print t)
             (let ((tail (hermes-kanban--events-tail-create
                          :buffer buffer :slug hermes-kanban--slug
@@ -2587,8 +2611,8 @@ Incomplete header-shaped blocks that the fontifier rejects are skipped."
                 (when (memq replacement '(board instance))
                   ;; Matching IDs in the successor must not lend authority.
                   (setq tabulated-list-entries
-                        '(("other" ["todo" "0" "worker" "other" "Other"])
-                          ("task" ["todo" "0" "worker" "task" "Unrelated successor"])))
+                        '(("other" ["todo" "0" "worker" "-" "other" "Other"])
+                          ("task" ["todo" "0" "worker" "-" "task" "Unrelated successor"])))
                   (tabulated-list-print t)
                   (goto-char (point-min))
                   (funcall callback)
@@ -2657,8 +2681,8 @@ Incomplete header-shaped blocks that the fontifier rejects are skipped."
   (with-temp-buffer
     (hermes-kanban-mode)
     (setq tabulated-list-entries
-          '(("t1" ["⚙️" "1" "worker" "t1" "First task"])
-            ("t2" ["⛔" "2" "worker" "t2" "Second task"])))
+          '(("t1" ["⚙️" "1" "worker" "-" "t1" "First task"])
+            ("t2" ["⛔" "2" "worker" "-" "t2" "Second task"])))
     (tabulated-list-print t)
     (let ((buffer (current-buffer)))
       (cl-letf (((symbol-function 'pop-to-buffer) (lambda (&rest _) buffer)))
@@ -2976,6 +3000,90 @@ Incomplete header-shaped blocks that the fontifier rejects are skipped."
                         calls))
         (should reverted)))))
 
+(ert-deftest hermes-kanban-set-effort-patches-from-task-detail ()
+  "Setting effort from the task detail PATCHes the exact level and reverts."
+  (let (calls reverted)
+    (cl-letf (((symbol-function 'hermes-kanban--api)
+               (lambda (method path &optional body query)
+                 (push (list method path body query) calls)
+                 (hermes--promise-resolved '((ok . t)))))
+              ((symbol-function 'completing-read)
+               (lambda (_prompt collection &rest _)
+                 (should (equal collection '("inherit" "none" "minimal" "low"
+                                            "medium" "high" "xhigh" "max" "ultra")))
+                 "max"))
+              ((symbol-function 'revert-buffer)
+               (lambda (&rest _) (setq reverted t)))
+              ((symbol-function 'message) (lambda (&rest _) nil)))
+      (with-temp-buffer
+        (hermes-kanban-task-mode)
+        (setq hermes-kanban-task--task-id "t1"
+              hermes-kanban-task--board-slug "emacs-lisp"
+              hermes-kanban-task--status "ready")
+        (hermes-kanban-set-effort)
+        (should (equal calls
+                       '(("PATCH" "/tasks/t1" ((reasoning_effort . "max"))
+                         ((board . "emacs-lisp"))))))
+        (should reverted)))))
+
+(ert-deftest hermes-kanban-set-effort-inherit-clears-from-task-detail ()
+  "Choosing inherit PATCHes clear_reasoning_effort instead of a level."
+  (let (calls reverted)
+    (cl-letf (((symbol-function 'hermes-kanban--api)
+               (lambda (method path &optional body query)
+                 (push (list method path body query) calls)
+                 (hermes--promise-resolved '((ok . t)))))
+              ((symbol-function 'completing-read)
+               (lambda (&rest _) "inherit"))
+              ((symbol-function 'revert-buffer)
+               (lambda (&rest _) (setq reverted t)))
+              ((symbol-function 'message) (lambda (&rest _) nil)))
+      (with-temp-buffer
+        (hermes-kanban-task-mode)
+        (setq hermes-kanban-task--task-id "t1"
+              hermes-kanban-task--board-slug "emacs-lisp"
+              hermes-kanban-task--status "running")
+        (hermes-kanban-set-effort)
+        (should (equal calls
+                       '(("PATCH" "/tasks/t1" ((clear_reasoning_effort . t))
+                         ((board . "emacs-lisp"))))))
+        (should reverted)))))
+
+(ert-deftest hermes-kanban-set-effort-wire-body-is-exact-json ()
+  "The serialized PATCH body is exactly the server's documented shape."
+  (dolist (case '(("max" . "{\"reasoning_effort\":\"max\"}")
+                  ("inherit" . "{\"clear_reasoning_effort\":true}")))
+    (let (sent)
+      (cl-letf (((symbol-function 'hermes-kanban--task-id-for-command)
+                 (lambda () "t1"))
+                ((symbol-function 'hermes-kanban--board-query) (lambda () nil))
+                ((symbol-function 'hermes-kanban--context-refresher)
+                 (lambda () #'ignore))
+                ((symbol-function 'completing-read) (lambda (&rest _) (car case)))
+                ((symbol-function 'hermes-kanban--api)
+                 (lambda (_method _path &optional body _query)
+                   (setq sent (encode-coding-string
+                               (json-serialize body :false-object :false
+                                               :null-object :null)
+                               'utf-8 t))
+                   (hermes--promise-resolved '((ok . t))))))
+        (hermes-kanban-set-effort)
+        (should (equal sent (cdr case)))))))
+
+(ert-deftest hermes-kanban-format-task-shows-effort ()
+  "The task header prints the effort, or default when it is unset."
+  (should (string-match-p (regexp-quote "- Assignee: `elisp-dev`\n- Effort: xhigh")
+                          (hermes-kanban--format-task
+                           '((id . "t1") (title . "Fine") (status . "todo")
+                             (priority . 5) (assignee . "elisp-dev")
+                             (reasoning_effort . "xhigh")
+                             (created_at . 1700000000)))))
+  (should (string-match-p (regexp-quote "- Assignee: `-`\n- Effort: default")
+                          (hermes-kanban--format-task
+                           '((id . "t1") (title . "Fine") (status . "todo")
+                             (priority . 5) (reasoning_effort . nil)
+                             (created_at . 1700000000))))))
+
 (ert-deftest hermes-kanban-create-triage-task-posts-triage-body ()
   "Creating a triage idea sends Markdown and uses automatic routing."
   (let (call refreshed reported)
@@ -3159,6 +3267,7 @@ Incomplete header-shaped blocks that the fontifier rejects are skipped."
   (should (eq (lookup-key hermes-kanban-mode-map (kbd "i"))
               #'hermes-kanban-create-triage-task))
   (dolist (map (list hermes-kanban-mode-map hermes-kanban-task-mode-map))
+    (should (eq (lookup-key map (kbd "r")) #'hermes-kanban-set-effort))
     (should (eq (lookup-key map (kbd "S"))
                 #'hermes-kanban-specify-triage-task))
     (should (eq (lookup-key map (kbd "x"))

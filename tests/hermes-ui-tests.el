@@ -855,7 +855,7 @@
           (progn
             (set-frame-width (selected-frame) 80)
             (dolist (case '((hermes-mcp-mode hermes-mcp-mode-map "server-one" 6)
-                            (hermes-kanban-mode hermes-kanban-mode-map "task-one" 5)))
+                            (hermes-kanban-mode hermes-kanban-mode-map "task-one" 6)))
               (with-temp-buffer
                 (switch-to-buffer (current-buffer))
                 (funcall (car case))
