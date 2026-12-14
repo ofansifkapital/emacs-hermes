@@ -464,7 +464,12 @@ REJECT receive the asynchronous result or error."
 (hermes-dashboard-transport-define-rpc
     hermes-dashboard-transport-session-interrupt "session.interrupt"
   "Send `session.interrupt' for CLIENT's SESSION-ID or active session.
-RESOLVE and REJECT receive the asynchronous result or error."
+When EXECUTION-GENERATION is non-nil it is sent as `execution_generation', the
+running turn's number that the Hermes 1.0 gateway demands (it answers
+stale_generation otherwise); nil (older backends, whose events carry none)
+sends the frame as before.  RESOLVE and REJECT receive the asynchronous
+result or error."
+  :keys (execution-generation)
   :session t)
 
 (hermes-dashboard-transport-define-rpc
@@ -492,8 +497,12 @@ RESOLVE and REJECT receive the asynchronous result or error."
 (hermes-dashboard-transport-define-rpc
     hermes-dashboard-transport-session-steer "session.steer"
   "Send TEXT through `session.steer' for CLIENT's active session.
-SESSION-ID selects the live dashboard session.  RESOLVE and REJECT receive the
-result or error."
+SESSION-ID selects the live dashboard session.  When EXECUTION-GENERATION is
+non-nil it is sent as `execution_generation', the running turn's number that
+the Hermes 1.0 gateway requires; nil (older backends, whose events carry
+none) sends the frame as before.  RESOLVE and REJECT receive the result or
+error."
+  :keys (execution-generation)
   :args (text) :session t)
 
 (hermes-dashboard-transport-define-rpc
