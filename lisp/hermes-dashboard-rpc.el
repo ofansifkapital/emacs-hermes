@@ -33,6 +33,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'seq)
 (require 'hermes-dashboard-transport)
 
 (defun hermes-dashboard-transport--alist-without-nil (alist)
@@ -81,6 +82,42 @@ nil values are dropped.  RESOLVE and REJECT keys are always added."
        (hermes-dashboard-transport-request
         client ,method ,params resolve reject))))
 
+(defconst hermes-dashboard-transport-session-create-gateway-source "tui"
+  "Label the Hermes 1.0 gateway takes in place of the `emacs' one.
+The gateway accepts only cli, tui, gui, acp, tool and oneshot; `tui' is the
+one whose toolset matches what older backends gave an `emacs' session.")
+
+(defun hermes-dashboard-transport--session-create-retry-params (params rejection)
+  "Return PARAMS as the Hermes 1.0 gateway takes them, or nil to stand by.
+REJECTION is the structured error of a refused `session.create'.  Answer only
+after the backend itself named the refused fields (4001 `invalid_params') and
+those are just `source' and an empty `messages' seed: a backend that takes the
+first frame never reaches this, and a non-empty seed is kept so its refusal
+stays visible instead of losing the rows silently."
+  (let ((data (and (consp rejection)
+                   (eql (hermes-transport--get rejection 'code) 4001)
+                   (hermes-transport--get rejection 'data)))
+        (refused nil))
+    (when (equal (hermes-transport--get data 'reason) "invalid_params")
+      (setq refused (hermes-transport--get data 'fields))
+      (when (and refused (listp refused)
+                 (seq-every-p (lambda (field) (member field '("source" "messages")))
+                              refused)
+                 (let ((messages (hermes-transport--get params 'messages)))
+                   (or (not (member "messages" refused))
+                       (null messages)
+                       (and (sequencep messages) (= 0 (length messages))))))
+        (delq nil
+              (mapcar (lambda (cell)
+                        (pcase (car cell)
+                          ('source
+                           (and (member "source" refused)
+                                (cons 'source
+                                      hermes-dashboard-transport-session-create-gateway-source)))
+                          ('messages (and (not (member "messages" refused)) cell))
+                          (_ cell)))
+                      params))))))
+
 (cl-defun hermes-dashboard-transport-session-create
     (client &key cols messages title profile cwd cwd-explicit model provider
             reasoning-effort fast hidden close-on-disconnect follow-profile-config
@@ -90,17 +127,52 @@ COLS, MESSAGES, TITLE, PROFILE, CWD, MODEL, PROVIDER, REASONING-EFFORT,
 FAST, HIDDEN, CLOSE-ON-DISCONNECT, and FOLLOW-PROFILE-CONFIG become request
 parameters.  The request identifies its source as `emacs'.  RESOLVE and REJECT
 receive the asynchronous result or error.  CWD-EXPLICIT is retained for caller
-compatibility but is not a released backend request parameter."
+compatibility but is not a released backend request parameter.
+
+The Hermes 1.0 gateway refuses that frame for its `source' label (and for a
+`messages' seed it has no key for).  With REJECT, such a refusal resends the
+request once as the gateway takes it, see
+`hermes-dashboard-transport--session-create-retry-params'; a backend that
+takes the first frame never sees a second one."
   (ignore cwd-explicit)
-  (hermes-dashboard-transport-request
-   client "session.create"
-   (hermes-dashboard-transport--alist-without-nil
-    `((cols . ,cols) (messages . ,messages) (title . ,title)
-      (profile . ,profile) (cwd . ,cwd) (model . ,model) (provider . ,provider)
-      (reasoning_effort . ,reasoning-effort) (fast . ,fast) (hidden . ,hidden)
-      (close_on_disconnect . ,close-on-disconnect)
-      (follow_profile_config . ,follow-profile-config) (source . "emacs")))
-   resolve reject))
+  (let ((params (hermes-dashboard-transport--alist-without-nil
+                 `((cols . ,cols) (messages . ,messages) (title . ,title)
+                   (profile . ,profile) (cwd . ,cwd) (model . ,model)
+                   (provider . ,provider)
+                   (reasoning_effort . ,reasoning-effort) (fast . ,fast)
+                   (hidden . ,hidden)
+                   (close_on_disconnect . ,close-on-disconnect)
+                   (follow_profile_config . ,follow-profile-config)
+                   (source . "emacs")))))
+    (if (not reject)
+        (hermes-dashboard-transport-request client "session.create" params resolve reject)
+      (let ((guard hermes-dashboard-transport-dispatch-guard)
+            (owner hermes-dashboard-transport-request-owner)
+            (lossless hermes-dashboard-transport-request-lossless-result)
+            (timeout hermes-dashboard-transport-request-timeout))
+        ;; The resend keeps the caller's registration options: a retired
+        ;; operation stays retired, its result decodes and times out as before.
+        (cl-labels ((send (frame retried)
+                       (let ((hermes-dashboard-transport-dispatch-guard guard)
+                             (hermes-dashboard-transport-request-owner owner)
+                             (hermes-dashboard-transport-request-lossless-result lossless)
+                             (hermes-dashboard-transport-request-timeout timeout)
+                             (hermes-dashboard-transport-request-structured-error t))
+                         (hermes-dashboard-transport-request
+                          client "session.create" frame resolve
+                          (lambda (rejection)
+                            (let ((retry (and (consp rejection) (not retried)
+                                              (hermes-dashboard-transport--session-create-retry-params
+                                               frame rejection))))
+                              (if retry
+                                  (send retry t)
+                                ;; Local failures stay the strings they were;
+                                ;; a server error hands back its message with
+                                ;; the routing properties the caller expects.
+                                (funcall reject (or (and (consp rejection)
+                                                         (cdr (assq 'message rejection)))
+                                                    rejection)))))))))
+          (send params nil))))))
 
 (hermes-dashboard-transport-define-rpc
     hermes-dashboard-transport-session-branch "session.branch"
