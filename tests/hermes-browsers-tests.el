@@ -2128,7 +2128,7 @@ Several instances name the owner in the mode line, not the header (#148)."
               (switch-to-buffer draft)
               (hermes-kanban-mode)
               (setq hermes-kanban--slug "alpha"
-                    tabulated-list-entries '(("one" ["todo" "1" "worker" "one" "One"])))
+                    tabulated-list-entries '(("one" ["todo" "1" "worker" "-" "one" "One"])))
               (tabulated-list-print)
               (goto-char (point-min))
               (let* ((name (pcase kind
