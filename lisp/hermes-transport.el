@@ -689,11 +689,16 @@ names a structured event type."
                                      summary result_text result preview))))
 
 (defun hermes-dashboard-transport--event-base (type params payload)
-  "Return base event plist for TYPE, PARAMS, and PAYLOAD."
+  "Return base event plist for TYPE, PARAMS, and PAYLOAD.
+An integer `execution_generation' in PARAMS rides along as
+`:execution-generation', the running turn's number on the Hermes 1.0 gateway."
   (let ((event (list :event type))
         (session-id (hermes-transport--get params 'session_id)))
     (when session-id
       (setq event (plist-put event :session-id session-id)))
+    (when-let* ((generation (hermes-transport--get params 'execution_generation))
+                ((integerp generation)))
+      (setq event (plist-put event :execution-generation generation)))
     (when-let* ((request-id (hermes-transport--get payload 'request_id)))
       (setq event (plist-put event :request-id request-id)))
     event))

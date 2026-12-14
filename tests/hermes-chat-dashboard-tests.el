@@ -355,6 +355,28 @@ Workers whose events are newer than the read keep running."
       (hermes-chat--work-note-event '(:event "status.update" :status "thinking"))
       (should (= (length calls) 1)))))
 
+(ert-deftest hermes-transport-dashboard-event-carries-execution-generation ()
+  "An integer execution_generation on a frame rides along on the event."
+  (let ((frame '((method . "event")
+                 (params . ((type . "message.delta") (session_id . "s1")
+                            (execution_generation . 7)
+                            (payload . ((delta . "x"))))))))
+    (should (equal (plist-get (car (hermes-dashboard-transport--normalize-event-frame
+                                    frame))
+                              :execution-generation)
+                   7))
+    (should-not (plist-get (car (hermes-dashboard-transport--normalize-event-frame
+                                 `((method . "event")
+                                   (params . ((type . "message.delta") (session_id . "s1")
+                                              (payload . ((delta . "x"))))))))
+                           :execution-generation))
+    (should-not (plist-get (car (hermes-dashboard-transport--normalize-event-frame
+                                 `((method . "event")
+                                   (params . ((type . "message.delta") (session_id . "s1")
+                                              (execution_generation . "7")
+                                              (payload . ((delta . "x"))))))))
+                           :execution-generation))))
+
 (ert-deftest hermes-chat-work-snapshot-is-session-scoped ()
   "A snapshot read for another session contributes nothing."
   (should-not (hermes-chat--work-snapshot-rows '(:sid "old" :rows ((:id "x"))) "new"))

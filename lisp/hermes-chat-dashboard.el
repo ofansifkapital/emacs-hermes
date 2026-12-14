@@ -90,6 +90,7 @@ number and the prompt that launched it.")
 (defvar hermes-chat--dashboard-token)
 (defvar hermes-chat--dashboard-detached-assistant-id)
 (defvar hermes-chat--dashboard-running-p)
+(defvar hermes-chat--execution-generation)
 (defvar hermes-chat--dashboard-session-ready-p)
 (defvar hermes-chat--dashboard-stream-assistant-id)
 (defvar hermes-chat--dashboard-suppress-stream-p)
@@ -1159,9 +1160,16 @@ When INTERRUPTED-P is non-nil, also clear the interrupt request state."
                           commentary diff unknown todo))
       (message "Unknown Hermes transport event: %S" event))))
 
+(defun hermes-chat--note-execution-generation (event)
+  "Record EVENT's `:execution-generation' in this chat buffer when it carries one."
+  (when-let* ((generation (plist-get event :execution-generation))
+              ((integerp generation)))
+    (setq hermes-chat--execution-generation generation)))
+
 (defun hermes-chat--handle-transport-event (assistant-id event)
   "Apply transport EVENT to ASSISTANT-ID in the current chat buffer."
   (hermes-chat--dashboard-note-session-info event)
+  (hermes-chat--note-execution-generation event)
   (hermes-chat--dashboard-note-server-queued-terminal event)
   (cond
    ((eq (plist-get event :type) 'session-control)
@@ -1299,7 +1307,8 @@ shared client."
            (hermes-chat--dashboard-stored-id-from-result client result active-id)))
       (setq hermes-chat--dashboard-active-session-id active-id
             hermes-chat--session-id stored-id
-            hermes-chat--dashboard-session-ready-p t)
+            hermes-chat--dashboard-session-ready-p t
+            hermes-chat--execution-generation nil)
       (hermes-chat-todos--attach
        active-id (hermes-transport--get result 'todo_state)
        (eq (hermes-transport--get result 'running) t))
