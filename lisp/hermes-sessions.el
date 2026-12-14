@@ -120,7 +120,12 @@
    (lambda (session)
      (let ((id (hermes-sessions--id session)))
        (list (hermes-sessions--identity session)
-             (vector (hermes-browser--face-cell id 'hermes-browser-identifier)
+             ;; The first cell is read by no command; a start time is worth
+             ;; more there than an id that reads as noise since Hermes 1.0
+             ;; (local-<hash>), and older ids were timestamps anyway.
+             (vector (hermes-browser--face-cell
+                      (or (hermes-sessions--started-at session) id)
+                      'hermes-browser-identifier)
                      (hermes-browser--face-cell
                       (hermes-session-title-browser-display
                        (hermes-transport--display-field session 'title))
@@ -305,7 +310,7 @@ BODY and QUERY extend the request.  Fence session edits with a fresh snapshot."
   :command-doc "List resumable Hermes dashboard sessions in a browser buffer.
 Reuses a live chat connection when one exists; otherwise connects a transient
 client just for the listing."
-  :columns [("Session" 22 t) ("Title" 36 t) ("Msgs" 6 t) ("Source" 12 t)
+  :columns [("Started" 19 t) ("Title" 36 t) ("Msgs" 6 t) ("Source" 12 t)
             ("Profile" 14 t) ("Pin" 9 t)]
   :description #'hermes-sessions--scope-description
   :help (:group "Open"

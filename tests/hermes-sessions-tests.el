@@ -38,6 +38,29 @@
     (should (equal (aref entry 3) "tui"))
     (should (equal (aref entry 4) "work"))))
 
+(ert-deftest hermes-sessions-rows-show-start-time-in-first-column ()
+  "A session's start time fills the first cell; without one the id stays."
+  (let ((zone (current-time-zone)))
+    (unwind-protect
+        (progn
+          (set-time-zone-rule "UTC0")
+          (let ((rows (hermes-sessions--rows
+                       '(((id . "local-abc") (title . "First")
+                          (started_at . 1770000000))
+                         ((id . "20261212_185217_ea93e0") (title . "Second"))
+                         ((id . "local-def") (title . "Third")
+                          (started_at . "2026-02-02T02:40:00+0000"))))))
+            (should (equal (substring-no-properties
+                            (aref (cadr (nth 0 rows)) 0))
+                           "2026-02-02 02:40:00"))
+            (should (equal (aref (cadr (nth 1 rows)) 0) "20261212_185217_ea93e0"))
+            (should (equal (substring-no-properties
+                            (aref (cadr (nth 2 rows)) 0))
+                           "2026-02-02 02:40:00"))
+            (should (eq (get-text-property 0 'face (aref (cadr (nth 0 rows)) 0))
+                        'hermes-browser-identifier))))
+      (set-time-zone-rule zone))))
+
 (ert-deftest hermes-sessions-rows-format-canonical-title-with-date ()
   "Canonical Emacs titles retain useful date and time context in session rows."
   (let* ((rows (hermes-sessions--rows

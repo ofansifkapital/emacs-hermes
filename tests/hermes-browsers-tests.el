@@ -285,7 +285,7 @@ Several instances name the owner in the mode line, not the header (#148)."
         (b '("B" . "https://b.example.test")))
     (dolist (instances (list (list a) (list a b)))
       (let ((hermes-instances instances)
-            (columns '("Session" "Title" "Msgs" "Source" "Profile")))
+            (columns '("Started" "Title" "Msgs" "Source" "Profile")))
         (with-temp-buffer
           (hermes-sessions-mode)
           (hermes-browser--own-instance a)
