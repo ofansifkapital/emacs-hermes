@@ -97,7 +97,7 @@ retirement; NATIVE uses recursive minibuffers rather than canned answers."
               ('t
                (hermes-kanban-mode)
                (setq hermes-kanban--slug "work"
-                     tabulated-list-entries '(("task/a" ["running" "0" "-" "Task"])))
+                     tabulated-list-entries '(("task/a" ["running" "0" "-" "task/a" "Task"])))
                (tabulated-list-print) (goto-char (point-min))))
             (condition-case err
                 (call-interactively (if terminate #'hermes-kanban-terminate-run #'hermes-kanban-create-board))
@@ -272,7 +272,7 @@ PHASE is a reader number, `auth', `receipt', or `readback'."
                              (hermes-kanban--board-rows '(((slug . "work") (name . "Work"))))))
               (hermes-kanban-mode)
               (setq hermes-kanban--slug "work"
-                    tabulated-list-entries '(("task/a" ["todo" "0" "-" "Task"]))))
+                    tabulated-list-entries '(("task/a" ["todo" "0" "-" "task/a" "Task"]))))
             (unless (memq legacy '(unowned multiple)) (hermes-buffer--claim major-mode))
             (unless legacy (setq hermes-instance (car hermes-instances)))
             (tabulated-list-print) (goto-char (point-min))
@@ -485,7 +485,7 @@ READBACK retains the real board refresh."
                         (hermes-kanban--board-rows '(((slug . "work") (name . "Work"))))))
               (hermes-kanban-mode)
               (setq hermes-kanban--slug "work"
-                    tabulated-list-entries '(("task/a" ["todo" "0" "-" "Old title"]))))
+                    tabulated-list-entries '(("task/a" ["todo" "0" "-" "task/a" "Old title"]))))
             (tabulated-list-print)
             (goto-char (point-min))
             (condition-case nil
@@ -990,6 +990,8 @@ READBACK retains the real board refresh."
     (should (eq (get-text-property 0 'face (aref entry 2))
                 'hermes-browser-assignee))
     (should (eq (get-text-property 0 'face (aref entry 3))
+                'hermes-browser-identifier))
+    (should (eq (get-text-property 0 'face (aref entry 4))
                 'hermes-browser-title))
     (should (equal (get-text-property 0 'face (aref diagnostic-entry 0))
                    '(hermes-browser-error hermes-browser-severity)))
@@ -1015,15 +1017,17 @@ READBACK retains the real board refresh."
       (should (>= (cadr (aref boards 0)) 1))
       (should (>= (cadr (aref boards 1)) 1))
       (should (>= (cadr (aref tasks 0)) 1))
+      (should (>= (cadr (aref tasks 1)) 1))
       (should (>= (cadr (aref tasks 3)) 1))
-      (should (<= (cadr (aref tasks 3))
+      (should (<= (cadr (aref tasks 4))
                   hermes-kanban--task-title-column-max-width))
       (when (>= width 60)
         (should (>= (cadr (aref boards 1)) 12))
         (should (>= (cadr (aref boards 3)) 4))
         (should (>= (cadr (aref tasks 0)) 6))
         (should (>= (cadr (aref tasks 2)) 10))
-        (should (>= (cadr (aref tasks 3)) 20)))))
+        (should (>= (cadr (aref tasks 3)) 10))
+        (should (>= (cadr (aref tasks 4)) 20)))))
   (let ((narrow-boards (hermes-kanban--boards-tabulated-list-format 50))
         (wide-boards (hermes-kanban--boards-tabulated-list-format 120))
         (narrow-tasks (hermes-kanban--tasks-tabulated-list-format 50))
@@ -1034,9 +1038,9 @@ READBACK retains the real board refresh."
                (cadr (aref wide-boards 3))))
     (should (< (cadr (aref narrow-tasks 2))
                (cadr (aref wide-tasks 2))))
-    (should (< (cadr (aref narrow-tasks 3))
-               (cadr (aref wide-tasks 3))))
-    (should (= (cadr (aref (hermes-kanban--tasks-tabulated-list-format 200) 3))
+    (should (< (cadr (aref narrow-tasks 4))
+               (cadr (aref wide-tasks 4))))
+    (should (= (cadr (aref (hermes-kanban--tasks-tabulated-list-format 200) 4))
                hermes-kanban--task-title-column-max-width))))
 
 (ert-deftest hermes-kanban-window-size-change-recomputes-format ()
@@ -1061,7 +1065,7 @@ READBACK retains the real board refresh."
                   (if (derived-mode-p 'hermes-kanban-boards-mode)
                       (should (= total 120))
                     (should (<= total 120))
-                    (should (<= (cadr (aref tabulated-list-format 3))
+                    (should (<= (cadr (aref tabulated-list-format 4))
                                 hermes-kanban--task-title-column-max-width)))))))
         (kill-buffer buffer)))))
 
@@ -1102,7 +1106,8 @@ READBACK retains the real board refresh."
                      "todo")))
     (should (equal (aref (cadr (car rows)) 1) "2"))
     (should (equal (aref (cadr (car rows)) 2) "elisp-dev"))
-    (should (equal (aref (cadr (car rows)) 3) title))))
+    (should (equal (aref (cadr (car rows)) 3) "t1"))
+    (should (equal (aref (cadr (car rows)) 4) title))))
 
 (ert-deftest hermes-kanban-task-rows-sort-newest-first ()
   "Task rows are sorted by `created_at' descending across all status columns."
@@ -1500,7 +1505,8 @@ READBACK retains the real board refresh."
                         tabulated-list-format)
                        80))
             (should (>= (cadr (aref tabulated-list-format 0)) 6))
-            (should (>= (cadr (aref tabulated-list-format 3)) 20))
+            (should (>= (cadr (aref tabulated-list-format 3)) 10))
+            (should (>= (cadr (aref tabulated-list-format 4)) 20))
             (should (equal (caar tabulated-list-entries) "t1"))
             (should (eq hermes-kanban--orchestration-mode 'auto))
             (should (string-match-p
@@ -2540,8 +2546,8 @@ Incomplete header-shaped blocks that the fontifier rejects are skipped."
             (hermes-browser--own-instance '("first" . "http://first.invalid"))
             (setq hermes-kanban--slug "first-board"
                   tabulated-list-entries
-                  '(("other" ["todo" "0" "worker" "Other"])
-                    ("task" ["todo" "0" "worker" "Original"])))
+                  '(("other" ["todo" "0" "worker" "other" "Other"])
+                    ("task" ["todo" "0" "worker" "task" "Original"])))
             (tabulated-list-print t)
             (let ((tail (hermes-kanban--events-tail-create
                          :buffer buffer :slug hermes-kanban--slug
@@ -2581,8 +2587,8 @@ Incomplete header-shaped blocks that the fontifier rejects are skipped."
                 (when (memq replacement '(board instance))
                   ;; Matching IDs in the successor must not lend authority.
                   (setq tabulated-list-entries
-                        '(("other" ["todo" "0" "worker" "Other"])
-                          ("task" ["todo" "0" "worker" "Unrelated successor"])))
+                        '(("other" ["todo" "0" "worker" "other" "Other"])
+                          ("task" ["todo" "0" "worker" "task" "Unrelated successor"])))
                   (tabulated-list-print t)
                   (goto-char (point-min))
                   (funcall callback)
@@ -2651,8 +2657,8 @@ Incomplete header-shaped blocks that the fontifier rejects are skipped."
   (with-temp-buffer
     (hermes-kanban-mode)
     (setq tabulated-list-entries
-          '(("t1" ["⚙️" "1" "worker" "First task"])
-            ("t2" ["⛔" "2" "worker" "Second task"])))
+          '(("t1" ["⚙️" "1" "worker" "t1" "First task"])
+            ("t2" ["⛔" "2" "worker" "t2" "Second task"])))
     (tabulated-list-print t)
     (let ((buffer (current-buffer)))
       (cl-letf (((symbol-function 'pop-to-buffer) (lambda (&rest _) buffer)))
