@@ -452,6 +452,19 @@ in REFUSED-SOURCES, and resolves any other frame.  Frames are collected in
     (should (equal rejected "Retired browser operation"))
     (should (= 1 (length hermes-test--create-frames)))))
 
+(ert-deftest hermes-dashboard-session-info-sends-only-the-session-id ()
+  "The `session.info' frame carries the session id and nothing else."
+  (let* ((client (hermes-test--dashboard-client))
+         (frames nil)
+         (hermes-dashboard-transport-websocket-send-function
+          (lambda (_ws text)
+            (push (hermes-dashboard-transport--decode-frame text) frames))))
+    (hermes-dashboard-transport-session-info client :session-id "s1"
+                                             :resolve #'ignore :reject #'ignore)
+    (should (equal (cdr (assq 'method (car frames))) "session.info"))
+    (should (equal (cdr (assq 'params (car frames)))
+                   '((session_id . "s1"))))))
+
 ;; W0 proves the invocation contract that the observation owner will use.
 (defvar hermes-dashboard-transport-request-lossless-result)
 
