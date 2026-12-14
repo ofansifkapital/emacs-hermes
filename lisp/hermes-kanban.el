@@ -331,6 +331,12 @@ Each entry maps a status string to :icon, :label, and optional :face.")
 (defconst hermes-kanban--task-title-column-max-width 64
   "Maximum width used for task titles in `hermes-kanban-mode'.")
 
+(defconst hermes-kanban--title-column-name "Title"
+  "Header of the task list column `hermes-kanban-edit' reads a title from.")
+
+(defconst hermes-kanban--priority-column-name "Pri"
+  "Header of the task list column `hermes-kanban-edit' reads a priority from.")
+
 (defun hermes-kanban--status-info (status)
   "Return display metadata for STATUS, or nil when STATUS is unknown."
   (alist-get (hermes-transport--scalar-string status)
@@ -414,6 +420,17 @@ status values."
              (get-text-property 0 'hermes-kanban-status status))
         (and (stringp status) (hermes-kanban--display-status-value status))
         "")))
+
+(defun hermes-kanban--column-index (name)
+  "Return the position of the column headed NAME in this buffer's table.
+Read the live `tabulated-list-format', so a column inserted or moved
+leaves every by-name reader pointing at the same data."
+  (or (cl-position name tabulated-list-format :key #'car :test #'equal)
+      (user-error "This view has no %s column" name)))
+
+(defun hermes-kanban--entry-cell (entry name)
+  "Return ENTRY's cell under the column headed NAME."
+  (aref entry (hermes-kanban--column-index name)))
 
 (defun hermes-kanban--boards-tabulated-list-format (&optional width)
   "Return the dynamic boards `tabulated-list-format' for WIDTH."
@@ -1445,14 +1462,17 @@ INSTANCE is inherited from the owning board or task buffer."
 (defun hermes-kanban-edit ()
   "Edit the title and priority of the task at point."
   (interactive nil hermes-kanban-mode)
-  (let ((id (copy-sequence (hermes-kanban--id-at-point)))
-        (entry (copy-sequence (tabulated-list-get-entry)))
-        (query (hermes-browser--copy-identity (hermes-kanban--board-query))))
+  (let* ((id (copy-sequence (hermes-kanban--id-at-point)))
+         (entry (copy-sequence (tabulated-list-get-entry)))
+         (old-title (hermes-kanban--entry-cell entry hermes-kanban--title-column-name))
+         (old-priority (string-to-number
+                        (hermes-kanban--entry-cell entry hermes-kanban--priority-column-name)))
+         (query (hermes-browser--copy-identity (hermes-kanban--board-query))))
     (hermes-kanban--read-and-act
      (lambda (current)
-       (let ((title (save-current-buffer (read-string "Title: " (aref entry 3)))))
+       (let ((title (save-current-buffer (read-string "Title: " old-title))))
          (unless (funcall current) (user-error "Kanban changed during input"))
-         (list title (read-number "Priority: " (string-to-number (aref entry 1))))))
+         (list title (read-number "Priority: " old-priority))))
      (lambda (values)
        (when (string-empty-p (string-trim (car values)))
          (user-error "Title cannot be empty"))
