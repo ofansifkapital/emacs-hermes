@@ -515,6 +515,15 @@ error."
   :args (text) :session t)
 
 (hermes-dashboard-transport-define-rpc
+    hermes-dashboard-transport-session-redirect "session.redirect"
+  "Send TEXT through `session.redirect' for CLIENT's active session.
+SESSION-ID selects the live dashboard session.  When EXECUTION-GENERATION is
+non-nil it is sent as `execution_generation', as `session.steer' does; nil
+sends the frame as before.  RESOLVE and REJECT receive the result or error."
+  :keys (execution-generation)
+  :args (text) :session t)
+
+(hermes-dashboard-transport-define-rpc
     hermes-dashboard-transport-session-compress "session.compress"
   "Compress CLIENT's SESSION-ID transcript via `session.compress'.
 FOCUS-TOPIC optionally focuses the summary.  RESOLVE and REJECT receive the

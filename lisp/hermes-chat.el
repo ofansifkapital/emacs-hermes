@@ -121,6 +121,8 @@ Inside a project, its root basename becomes the canonical session label."
 (defvar hermes-chat--dashboard-active-session-id)
 (defvar hermes-chat--dashboard-running-p)
 (defvar hermes-chat--execution-generation)
+(defvar hermes-chat--busy-input-mode)
+(defvar hermes-chat--busy-input-mode-asked-p)
 (defvar hermes-chat--session-id)
 
 ;; Owned by `hermes-chat-buffer'; declared here for the byte-compiler.
@@ -800,7 +802,62 @@ Return the new user entry's id."
        (plist-get context :content) message))))
 
 (defun hermes-chat--submit-busy-dashboard-content (content)
-  "Submit busy CONTENT under the dashboard's configured policy.
+  "Submit busy CONTENT under the policy the backend names for this session.
+The policy is `hermes-chat--busy-input-mode', read from `config.get' key
+`busy': `steer' hands CONTENT to the running turn, `interrupt' redirects
+that turn with it, and `queue' or an unknown policy submits a plain prompt
+for the backend to admit, as before.  The first busy send on a live client
+asks for the policy first; CONTENT, already out of the input, waits for the
+answer.  Return non-nil when a transport request starts."
+  (if (or hermes-chat--busy-input-mode
+          hermes-chat--busy-input-mode-asked-p
+          (null (hermes-chat--busy-input-mode-readable-p)))
+      (hermes-chat--submit-busy-under-policy content)
+    (hermes-chat--ask-busy-input-mode content)))
+
+(defun hermes-chat--submit-busy-under-policy (content)
+  "Submit busy CONTENT under the known `hermes-chat--busy-input-mode'."
+  (if (eq hermes-chat--busy-input-mode 'steer)
+      (progn
+        (hermes-chat--steer-active-turn content (current-buffer))
+        t)
+    (hermes-chat--submit-busy-dashboard-prompt
+     content (eq hermes-chat--busy-input-mode 'interrupt))))
+
+(defun hermes-chat--ask-busy-input-mode (content)
+  "Ask the live client for the busy-input mode, then submit CONTENT under it.
+When this buffer's session has changed by the time the answer arrives, CONTENT
+goes back into the input.  Return non-nil: the question is a request."
+  (let ((buffer (current-buffer))
+        (lifetime hermes-chat--lifecycle-generation)
+        (session-id hermes-chat--dashboard-active-session-id)
+        (client (hermes-chat--dashboard-control-client)))
+    (setq hermes-chat--busy-input-mode-asked-p 'pending)
+    (condition-case nil
+        (hermes-dashboard-transport-config-get
+         client "busy" :session-id session-id
+         :resolve (lambda (result)
+                    (hermes-chat--in-lifetime buffer lifetime
+                      (hermes-chat--note-busy-input-mode buffer lifetime session-id result)
+                      (hermes-chat--busy-input-mode-answered content session-id)))
+         ;; A refusal means the backend does not name a policy; the plain prompt follows.
+         :reject (lambda (_message)
+                   (hermes-chat--in-lifetime buffer lifetime
+                     (hermes-chat--busy-input-mode-answered content session-id))))
+      (error (hermes-chat--busy-input-mode-answered content session-id)))
+    t))
+
+(defun hermes-chat--busy-input-mode-answered (content session-id)
+  "Continue CONTENT's busy submission now that the busy-input mode is known.
+CONTENT goes back into the input when SESSION-ID is no longer this buffer's."
+  (setq hermes-chat--busy-input-mode-asked-p t)
+  (if (equal session-id hermes-chat--dashboard-active-session-id)
+      (hermes-chat--submit-busy-under-policy content)
+    (hermes-chat--preserve-control-content content)))
+
+(defun hermes-chat--submit-busy-dashboard-prompt (content &optional redirect-p events)
+  "Submit busy CONTENT as a plain prompt, or as a redirect with REDIRECT-P.
+EVENTS are transport events held for an earlier attempt at this submission.
 Return non-nil when the transport request starts."
   (let* ((buffer (current-buffer))
          (generation hermes-chat--transport-generation)
@@ -809,35 +866,76 @@ Return non-nil when the transport request starts."
                            hermes-chat--pending-assistant-id))
          (context
           (list :content content :generation generation :session-id session-id
-                :assistant-id assistant-id :admission nil :events nil)))
+                :assistant-id assistant-id :admission nil :events events)))
     (setq hermes-chat--busy-submit-context context)
     (condition-case err
         (progn
           (hermes-chat--ensure-submit-allowed)
           (setf (plist-get context :admission) (hermes-chat--image-admission-start nil))
-          (hermes-dashboard-transport-prompt-submit
-           (hermes-chat--dashboard-control-client) content
-           :session-id session-id
-           :resolve (lambda (result)
-                      (hermes-chat--in-buffer buffer
-                        (when (and (hermes-chat--current-transport-generation-p
-                                    generation)
-                                   (eq context hermes-chat--busy-submit-context)
-                                   (equal session-id
-                                          hermes-chat--dashboard-active-session-id))
-                          (hermes-chat--settle-busy-submit context result))))
-           :reject (lambda (message)
-                     (hermes-chat--in-buffer buffer
-                       (when (and (hermes-chat--current-transport-generation-p
-                                   generation)
-                                  (eq context hermes-chat--busy-submit-context)
-                                  (equal session-id
-                                         hermes-chat--dashboard-active-session-id))
-                         (hermes-chat--fail-busy-submit context message)))))
+          (if redirect-p
+              (hermes-chat--redirect-busy-content context buffer generation session-id)
+            (hermes-dashboard-transport-prompt-submit
+             (hermes-chat--dashboard-control-client) content
+             :session-id session-id
+             :resolve (lambda (result)
+                        (hermes-chat--in-buffer buffer
+                          (when (and (hermes-chat--current-transport-generation-p
+                                      generation)
+                                     (eq context hermes-chat--busy-submit-context)
+                                     (equal session-id
+                                            hermes-chat--dashboard-active-session-id))
+                            (hermes-chat--settle-busy-submit context result))))
+             :reject (lambda (message)
+                       (hermes-chat--in-buffer buffer
+                         (when (and (hermes-chat--current-transport-generation-p
+                                     generation)
+                                    (eq context hermes-chat--busy-submit-context)
+                                    (equal session-id
+                                           hermes-chat--dashboard-active-session-id))
+                           (hermes-chat--fail-busy-submit context message))))))
           t)
       (error
        (hermes-chat--fail-busy-submit context (error-message-string err))
        nil))))
+
+(defun hermes-chat--redirect-busy-content (context buffer generation session-id)
+  "Redirect the running turn with CONTEXT's content.
+The request goes through this buffer's client, fenced by GENERATION and
+SESSION-ID like every busy submit; BUFFER is the chat that receives the
+answer.  The backend answers `redirected' when the turn restarted with the
+text, or `queued' when it latched the text for the turn's agent; both
+show the text as joining the running turn.  A refusal, or a `rejected'
+answer, means nothing live can take the text: the turn ended, or it is
+parked on a request.  The text is then submitted as a plain prompt, which
+the backend admits as the next turn, as under `queue'."
+  (let ((current-p (lambda ()
+                     (and (hermes-chat--current-transport-generation-p generation)
+                          (eq context hermes-chat--busy-submit-context)
+                          (equal session-id hermes-chat--dashboard-active-session-id))))
+        (fallback (lambda ()
+                    (hermes-chat--submit-busy-dashboard-prompt
+                     (plist-get context :content) nil (plist-get context :events)))))
+    (hermes-dashboard-transport-session-redirect
+     (hermes-chat--dashboard-control-client) (plist-get context :content)
+     :session-id session-id
+     :execution-generation hermes-chat--execution-generation
+     :resolve (lambda (result)
+                (hermes-chat--in-buffer buffer
+                  (when (funcall current-p)
+                    (let ((status (hermes-chat--status-name
+                                   (hermes-chat--result-string result 'status))))
+                      (cond
+                       ((equal status "rejected") (funcall fallback))
+                       ;; Latched for the turn's agent: the text joins the
+                       ;; running turn all the same, so show it as redirected.
+                       ((equal status "queued")
+                        (hermes-chat--settle-busy-submit
+                         context (cons (cons 'status "redirected") result)))
+                       (t (hermes-chat--settle-busy-submit context result)))))))
+     :reject (lambda (_message)
+               (hermes-chat--in-buffer buffer
+                 (when (funcall current-p)
+                   (funcall fallback)))))))
 
 (defun hermes-chat--trimmed-input ()
   "Return the current input tail trimmed for sending."

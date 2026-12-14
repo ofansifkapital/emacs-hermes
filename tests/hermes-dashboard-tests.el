@@ -304,6 +304,24 @@
     (should (equal (cdr (assq 'params (car frames)))
                    '((session_id . "s1"))))))
 
+(ert-deftest hermes-dashboard-session-redirect-sends-generation-only-when-given ()
+  "The redirect frame carries execution_generation only when a number is given."
+  (let* ((client (hermes-test--dashboard-client))
+         (frames nil)
+         (hermes-dashboard-transport-websocket-send-function
+          (lambda (_ws text)
+            (push (hermes-dashboard-transport--decode-frame text) frames))))
+    (hermes-dashboard-transport-session-redirect client "hi" :session-id "s1"
+                                                  :execution-generation 5
+                                                  :resolve #'ignore :reject #'ignore)
+    (hermes-dashboard-transport-session-redirect client "hi" :session-id "s1"
+                                                  :resolve #'ignore :reject #'ignore)
+    (should (equal (cdr (assq 'method (cadr frames))) "session.redirect"))
+    (should (equal (cdr (assq 'params (cadr frames)))
+                   '((session_id . "s1") (text . "hi") (execution_generation . 5))))
+    (should (equal (cdr (assq 'params (car frames)))
+                   '((session_id . "s1") (text . "hi"))))))
+
 (ert-deftest hermes-dashboard-transport-call-rejects-on-error ()
   "A call rejects its promise with the error message for the matching id."
   (let* ((client (hermes-test--dashboard-client))
