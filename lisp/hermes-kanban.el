@@ -452,11 +452,12 @@ leaves every by-name reader pointing at the same data."
 (defun hermes-kanban--tasks-tabulated-list-format (&optional width)
   "Return the dynamic task `tabulated-list-format' for WIDTH."
   (let* ((widths (hermes-browser--allocate-column-widths
-                  width '((6 0) (4 0) (10 2) (20 6))))
-         (title-width (min (nth 3 widths)
+                  width '((6 0) (4 0) (10 2) (10 0) (20 6))))
+         (title-width (min (nth 4 widths)
                            hermes-kanban--task-title-column-max-width)))
     `[("Status" ,(nth 0 widths) t) ("Pri" ,(nth 1 widths) t)
-      ("Assignee" ,(nth 2 widths) t) ("Title" ,title-width t)]))
+      ("Assignee" ,(nth 2 widths) t) ("ID" ,(nth 3 widths) t)
+      ("Title" ,title-width t)]))
 
 ;;; Boards overview buffer
 
@@ -719,6 +720,9 @@ the board detail buffer shows the most recently created tasks at the top."
                            (hermes-transport--display-field task 'assignee))
                           "-")
                       'hermes-browser-assignee)
+                     (hermes-browser--face-cell
+                      (hermes-transport--display-field task 'id)
+                      'hermes-browser-identifier)
                      (hermes-browser--face-cell
                       (hermes-transport--display-field task 'title)
                       'hermes-browser-title))))
