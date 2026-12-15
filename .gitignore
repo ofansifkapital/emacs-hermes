@@ -10,3 +10,4 @@ docs/
 /local.mk
 __pycache__/
 .worktrees/
+/.dir-locals-2.el
