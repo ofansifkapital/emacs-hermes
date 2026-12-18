@@ -2006,11 +2006,6 @@ Use `session.cwd.set' for workspace cells and `config.set' for runtime cells."
   (append
    (and hermes-chat--dashboard-create-cwd
         (list (cons "cwd" hermes-chat--dashboard-create-cwd)))
-   (and hermes-chat--dashboard-create-model
-        (list (cons "model"
-                    (hermes-chat--model-config-value
-                     (list :model hermes-chat--dashboard-create-model
-                           :provider hermes-chat--dashboard-create-provider)))))
    (and hermes-chat--dashboard-create-reasoning-effort
         (list (cons "reasoning" hermes-chat--dashboard-create-reasoning-effort)))
    (and hermes-chat--dashboard-create-fast-p
@@ -2066,46 +2061,6 @@ Only a deliberate workspace overrides the backend profile default."
   "Release any create-time override operation owned by this buffer."
   (setq hermes-chat--create-override-owner nil))
 
-(defun hermes-chat--dashboard-handle-create-model-result
-    (promise owner buffer client value session-id generation confirmed result)
-  "Settle OWNER's create-model PROMISE from RESULT under exact identity."
-  (hermes-chat--in-buffer buffer
-    (cond
-     ((not (hermes-chat--dashboard-create-owner-current-p
-            owner client generation session-id))
-      (hermes--promise-reject promise "Model switch was superseded"))
-     ((hermes-transport--get result 'confirm_required)
-      (if confirmed
-          (hermes--promise-reject promise "Model switch still requires confirmation")
-        (condition-case nil
-            (if (yes-or-no-p
-                 (or (hermes-transport--scalar-string
-                      (hermes-transport--get result 'confirm_message))
-                     "Confirm switching to this model? "))
-                (hermes-chat--dashboard-request-create-model
-                 promise owner buffer client value session-id generation t)
-              (hermes--promise-reject promise "Model switch cancelled"))
-          (quit (hermes--promise-reject promise "Model switch cancelled")))))
-     (t (hermes--promise-resolve promise result)))))
-
-(defun hermes-chat--dashboard-request-create-model
-    (promise owner buffer client value session-id generation &optional confirmed)
-  "Set model VALUE through CLIENT and settle OWNER's PROMISE."
-  (condition-case err
-      (if (not (hermes-chat--dashboard-create-owner-current-p
-                owner client generation session-id))
-          (hermes--promise-reject promise "Model switch was superseded")
-        (hermes-dashboard-transport-config-set
-         client "model" value :session-id session-id
-         :confirm-expensive-model confirmed
-         :resolve
-         (lambda (result)
-           (hermes-chat--dashboard-handle-create-model-result
-            promise owner buffer client value session-id generation confirmed result))
-         :reject (lambda (message) (hermes--promise-reject promise message))))
-    ((error quit)
-     (hermes--promise-reject promise (error-message-string err)))))
-
 (defun hermes-chat--dashboard-create-cwd-promise
     (owner client cwd session-id generation)
   "Return OWNER's promise accepting CWD for CLIENT's exact SESSION-ID.
@@ -2142,11 +2097,6 @@ Keep the same connection, request owner and dispatch guard through readiness."
    ((equal (car cell) "cwd")
     (hermes-chat--dashboard-create-cwd-promise
      owner client (cdr cell) session-id generation))
-   ((equal (car cell) "model")
-    (let ((promise (hermes--promise-make)))
-      (hermes-chat--dashboard-request-create-model
-       promise owner (current-buffer) client (cdr cell) session-id generation)
-      promise))
    (t
     (hermes-dashboard-transport-call-fn
      #'hermes-dashboard-transport-config-set
