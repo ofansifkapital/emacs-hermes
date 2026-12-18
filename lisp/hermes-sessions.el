@@ -58,6 +58,12 @@
 (defvar-local hermes-sessions--session-map nil
   "Hash table mapping session ids to session alists in a browser buffer.")
 
+(defvar-local hermes-sessions--live-p nil
+  "Non-nil when this browser lists the sessions running now.")
+
+(defvar-local hermes-sessions--window-sessions nil
+  "The stored rows this buffer shows, in the server's order.")
+
 (defvar-local hermes-sessions--detail-session nil
   "Session alist rendered in the current detail buffer.")
 
@@ -169,7 +175,9 @@
           hermes-sessions--catalogue-next-offset (+ offset 100)))
   (setq hermes-sessions--session-map
         (hermes-sessions--sessions-by-id
-         (hermes-sessions--result-sessions result))))
+         (hermes-sessions--result-sessions result)))
+  (setq hermes-sessions--window-sessions
+        (hermes-transport--get result 'sessions)))
 
 (defun hermes-sessions--rest (client method path &optional body query)
   "Return a dashboard REST METHOD PATH promise through CLIENT.
@@ -231,44 +239,94 @@ BODY and QUERY extend the request.  Fence session edits with a fresh snapshot."
         (setq hermes-sessions--catalogue-profile profile
               hermes-sessions--catalogue-offset 0
               hermes-sessions--search-query nil
-              hermes-sessions--all-profiles nil)
+              hermes-sessions--all-profiles nil
+              hermes-sessions--live-p nil)
         (hermes-sessions--revert)))))
+
+(defun hermes-sessions-list-live ()
+  "Toggle between the stored sessions and the ones running now."
+  (interactive nil hermes-sessions-mode)
+  (setq hermes-sessions--live-p (not hermes-sessions--live-p)
+        hermes-sessions--catalogue-profile nil
+        hermes-sessions--all-profiles nil
+        hermes-sessions--search-query nil
+        hermes-sessions--catalogue-offset 0)
+  (hermes-sessions--revert))
 
 (defun hermes-sessions-next-page ()
   "Append the next stored-session window, deduplicating pinned backfill."
   (interactive nil hermes-sessions-mode)
-  (unless hermes-sessions--catalogue-profile
-    (user-error "Open Stored catalogue first"))
+(unless (hermes-sessions--stored-p)
+    (user-error "Next window is for the stored sessions view"))
   (when (or (not (numberp hermes-sessions--catalogue-total))
             (< hermes-sessions--catalogue-next-offset hermes-sessions--catalogue-total))
     (let ((hermes-sessions--append-catalogue t))
       (hermes-sessions--revert))))
 
+(defun hermes-sessions--order-window (sessions)
+  "Return SESSIONS in server order, the pinned rows first."
+  (let ((pinned (lambda (session)
+                  (eq (hermes-sessions--pin-state session)
+                      'pinned))))
+    (append (cl-remove-if-not pinned sessions)
+            (cl-remove-if pinned sessions))))
+
 (defun hermes-sessions--catalogue (client)
-  "Read one requested stored catalogue window from CLIENT."
+  "Read one stored catalogue window from CLIENT in server order."
   (let ((offset (if hermes-sessions--append-catalogue
                     hermes-sessions--catalogue-next-offset 0))
         (previous (and hermes-sessions--append-catalogue
-                       (hash-table-values hermes-sessions--session-map))))
+                       hermes-sessions--window-sessions)))
     (hermes--promise-then
      (hermes-sessions--rest
       client "GET" "/api/sessions" nil
-      `((profile . ,hermes-sessions--catalogue-profile)
+      `(,@(and hermes-sessions--catalogue-profile
+               `((profile . ,hermes-sessions--catalogue-profile)))
+        (exclude_sources . "cron")
         (limit . 100) (offset . ,offset)
         (archived . ,hermes-sessions--archived-filter)))
      (lambda (result)
-       ;; New authoritative rows replace older copies; limit counts windows,
-       ;; not the potentially larger response containing pinned extras.
-       `((sessions . ,(hash-table-values
-                       (hermes-sessions--sessions-by-id
-                        (append previous (hermes-transport--get result 'sessions)))))
-         (offset . ,offset)
-         (total . ,(hermes-transport--get result 'total)))))))
+       ;; Rows keep the server's order and the position of their
+       ;; first appearance; a repeated row takes its data from the
+       ;; newest response.  The server back-fills pinned rows into
+       ;; every window, so they repeat and are kept once.
+       (let* ((window (hermes-sessions--order-window
+                       (hermes-transport--get result 'sessions)))
+              (by-id (hermes-sessions--sessions-by-id window))
+              (seen (and previous
+                         (hermes-sessions--sessions-by-id
+                          previous)))
+              (kept (mapcar
+                     (lambda (session)
+                       (or (and seen
+                                (gethash (hermes-sessions--identity
+                                          session) by-id))
+                           session))
+                     (or previous '()))))
+         `((sessions
+            . ,(append kept
+                       (cl-remove-if
+                        (lambda (session)
+                          (and seen
+                               (gethash
+                                (hermes-sessions--identity session)
+                                seen)))
+                        window)))
+           (offset . ,offset)
+           (total . ,(hermes-transport--get result 'total))))))))
+
+(defun hermes-sessions--stored-p ()
+  "Return non-nil when this browser lists the stored sessions."
+  (or hermes-sessions--catalogue-profile
+      (and (not hermes-sessions--live-p)
+           (not hermes-sessions--search-query)
+           (not hermes-sessions--all-profiles)
+           (equal hermes-sessions--archived-filter "exclude"))))
 
 (defun hermes-sessions--fetch (client)
   "Return current session browser result through CLIENT."
   (cond
-   (hermes-sessions--catalogue-profile (hermes-sessions--catalogue client))
+   ((hermes-sessions--stored-p) (hermes-sessions--catalogue client))
    (hermes-sessions--search-query
     (hermes-sessions--rest
      client "GET" "/api/sessions/search" nil
@@ -288,9 +346,10 @@ BODY and QUERY extend the request.  Fence session edits with a fresh snapshot."
 (defun hermes-sessions--scope-description ()
   "Return the active query scope from this session browser."
   (cond
-   (hermes-sessions--catalogue-profile
+   ((hermes-sessions--stored-p)
     (format "Stored sessions · %s · Through window %d · g refresh, > next"
-            hermes-sessions--catalogue-profile hermes-sessions--catalogue-offset))
+            (or hermes-sessions--catalogue-profile "default profile")
+            hermes-sessions--catalogue-offset))
    (hermes-sessions--search-query
       (format "Hermes Sessions · Search: %s · Profile: %s"
               (truncate-string-to-width hermes-sessions--search-query 24 nil nil t)
@@ -323,7 +382,7 @@ client just for the listing."
          hermes-sessions-archive "Archive"
          hermes-sessions-unarchive "Unarchive"
          :group "Stored"
-         hermes-sessions-list-stored "Stored catalogue"
+         hermes-sessions-list-live "Running now (again for stored)"
          hermes-sessions-next-page "Next window"
          hermes-list-foreign-sessions "Foreign histories"
          :group "Keep"
@@ -338,11 +397,12 @@ client just for the listing."
   :on-result #'hermes-sessions--record-result
   :on-mode (lambda ()
              (setq-local hermes-browser--snapshot-variables
-                         '(hermes-sessions--session-map)))
+                         '(hermes-sessions--session-map
+                           hermes-sessions--window-sessions)))
   :keys ("RET" #'hermes-sessions-open
          "v" #'hermes-sessions-view
          "k" #'hermes-sessions-toggle-pin
-         "l" #'hermes-sessions-list-stored
+         "l" #'hermes-sessions-list-live
          "F" #'hermes-list-foreign-sessions
          ">" #'hermes-sessions-next-page
          "f" #'hermes-sessions-view

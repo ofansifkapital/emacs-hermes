@@ -321,8 +321,10 @@ NO-FILE leaves it as an ordinary buffer rather than a visited file."
   (dolist (state '(plain same-mode mode-reset associated detached))
     (hermes-buffer-test--with-wire
       (call-interactively #'hermes-list-sessions)
-      (funcall (nth 2 (car rpc))
-               '((sessions . (((id . "s1") (profile . "p1") (title . "Old"))))))
+      (hermes--promise-resolve (nth 3 (car rest))
+                               '((total . 1)
+                                 (sessions . (((id . "s1") (profile . "p1")
+                                               (title . "Old"))))))
       (goto-char (point-min))
       (let* ((browser (current-buffer))
              (name "*Hermes Session: p1/s1*")
