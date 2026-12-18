@@ -107,9 +107,8 @@
                   client (lambda () (setq continued t))
                   hermes-chat--lifecycle-generation #'ert-fail))
        (should continued)
-       (should (equal (nreverse calls)
-                      '(("model" . "next --provider p")
-                        ("reasoning" . "high")))))
+      (should (equal (nreverse calls) '(("reasoning" . "high")))))
+
      (should-not hermes-chat--dashboard-create-model)
      (should-not hermes-chat--dashboard-create-reasoning-effort)
      (should-not hermes-chat--create-overrides-retry-session-id))))

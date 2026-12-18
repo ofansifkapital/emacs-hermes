@@ -327,7 +327,7 @@ identity is part of the selection."
 (defun hermes-chat--apply-model (buffer client candidate confirm &optional context)
   "Set CANDIDATE on BUFFER's session via CLIENT.
 CONFIRM acknowledges an expensive-model confirmation prompt.  A fresh chat
-or owned failed-create retry stores the choice locally for `config.set'.
+or owned failed-create retry stores the choice for its `session.create'.
 Other detached sessions must reconnect or resume first."
   (if (not (hermes-chat--model-switch-current-p context))
       (message "Hermes: model switch is stale or the chat is busy")

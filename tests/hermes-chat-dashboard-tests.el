@@ -1996,10 +1996,9 @@ indicator is on, and not at all when it is off."
          (should (equal (plist-get create-args :model) "gpt-5"))
          (should (equal (plist-get create-args :provider) "openai"))
          (should (equal (plist-get create-args :reasoning-effort) "high"))
-         (should (equal config-calls
-                        '(("reasoning" "high" "sid-new")
-                          ("model" "gpt-5 --provider openai" "sid-new"))))
-         (should (equal (reverse order) '(config config submit)))
+         (should (equal config-calls '(("reasoning" "high" "sid-new"))))
+         (should (equal (reverse order) '(config submit)))
+
          (should-not hermes-chat--dashboard-create-model)
          (should-not hermes-chat--dashboard-create-provider))))))
 
@@ -2029,72 +2028,86 @@ indicator is on, and not at all when it is off."
          (hermes-chat-send)
          (should (equal prompt-model "grok-4.6")))))))
 
+(ert-deftest hermes-chat-create-config-cells-omit-model ()
+  "A pre-session model pick never becomes a create-time config cell."
+  (hermes-test-with-chat-buffer
+   (setq hermes-chat--dashboard-create-cwd "/srv/project"
+         hermes-chat--dashboard-create-model "gpt-5"
+         hermes-chat--dashboard-create-provider "openai"
+         hermes-chat--dashboard-create-reasoning-effort "high"
+         hermes-chat--dashboard-create-fast-p t)
+   (let ((cells (hermes-chat--dashboard-create-config-cells)))
+     (should (equal (mapcar #'car cells) '("cwd" "reasoning" "fast")))
+     (should-not (assoc "model" cells))))
+  (hermes-test-with-chat-buffer
+   (setq hermes-chat--dashboard-create-model "gpt-5"
+         hermes-chat--dashboard-create-provider "openai")
+   (should-not (hermes-chat--dashboard-create-config-cells))))
 
-(ert-deftest hermes-chat-dashboard-create-confirms-model-before-first-prompt ()
-  "An expensive pre-session model is confirmed before `prompt.submit'."
-  (let ((client (hermes-test--dashboard-client)) calls order)
+(ert-deftest hermes-chat-create-overrides-first-prompt-sends-no-config-set-model
+    ()
+  "The first prompt carries a pre-session model in `session.create' only."
+  :tags '(shared-socket-isolation)
+  (let ((client (hermes-test--dashboard-client)) frames queue submitted)
     (cl-letf (((symbol-function 'hermes-transport-send)
                (lambda (&rest _) (error "CLI fallback should not run")))
               ((symbol-function 'hermes-dashboard-transport-start)
                (lambda (&rest _) client))
-              ((symbol-function 'hermes-dashboard-transport-session-create)
-               #'hermes-test--resolve-new-dashboard-session)
-              ((symbol-function 'yes-or-no-p) (lambda (&rest _) t))
-              ((symbol-function 'hermes-dashboard-transport-config-set)
-               (hermes-test--confirming-config-set
-                (lambda (key value args)
-                  (push (list key value (plist-get args :session-id)
-                              (plist-get args :confirm-expensive-model)) calls)
-                  (push 'config order))))
               ((symbol-function 'hermes-dashboard-transport-prompt-submit)
-               (lambda (&rest _) (push 'submit order))))
-      (let ((hermes-transport-send-function #'hermes-transport-send))
+               (lambda (&rest _) (setq submitted t) 'prompt-request)))
+      (let ((hermes-transport-send-function #'hermes-transport-send)
+            ;; The real wrappers encode and send; the capture answers each
+            ;; frame through the real inbound path, as the gateway would.
+            (hermes-dashboard-transport-websocket-send-function
+             (lambda (_websocket text) (push text frames) (push text queue))))
         (hermes-test-with-chat-buffer
-         (setq hermes-chat--dashboard-create-model "gpt-expensive"
+         (setq hermes-chat--dashboard-create-model "gpt-5"
                hermes-chat--dashboard-create-provider "openai"
-               hermes-chat--dashboard-create-reasoning-effort "high"
-               hermes-chat--dashboard-create-fast-p t)
+               hermes-chat--dashboard-create-reasoning-effort "high")
          (insert "hi")
          (hermes-chat-send)
-         (should (equal (reverse calls)
-                        '(("model" "gpt-expensive --provider openai" "sid-new" nil)
-                          ("model" "gpt-expensive --provider openai" "sid-new" t)
-                          ("reasoning" "high" "sid-new" nil)
-                          ("fast" "fast" "sid-new" nil))))
-         (should (equal (reverse order)
-                        '(config config config config submit))))))))
-
-(ert-deftest hermes-chat-dashboard-control-decline-retries-on-next-action ()
-  "A control-action decline preserves the model for an owned retry."
-  (let ((client (hermes-test--dashboard-client))
-        (answers '(nil t)) action rejected calls create-model)
-    (cl-letf (((symbol-function 'hermes-dashboard-transport-session-create)
-               (lambda (_client &rest args)
-                 (setq args (hermes-test--released-create-args args))
-                 (setq create-model (plist-get args :model))
-                 (funcall (plist-get args :resolve)
-                          '((session_id . "sid-new")))))
-              ((symbol-function 'yes-or-no-p)
-               (lambda (&rest _) (pop answers)))
-              ((symbol-function 'hermes-dashboard-transport-config-set)
-               (hermes-test--confirming-config-set
-                (lambda (_key _value args)
-                  (push (plist-get args :confirm-expensive-model) calls)))))
-      (hermes-test-with-chat-buffer
-       (setq hermes-chat--dashboard-client client
-             hermes-chat--dashboard-create-model "gpt-expensive")
-       (hermes-chat--dashboard-ensure-session-action
-        client (current-buffer) (lambda (_client) (setq action t))
-        (lambda (message) (setq rejected message)))
-       (should-not action)
-       (should rejected)
-       (should (equal create-model "gpt-expensive"))
-       (should hermes-chat--dashboard-create-model)
-       (hermes-chat--dashboard-ensure-session-action
-        client (current-buffer) (lambda (_client) (setq action t)))
-       (should action)
-       (should (equal (reverse calls) '(nil nil t)))
-       (should-not hermes-chat--dashboard-create-model)))))
+         (while queue
+           (let* ((text (pop queue))
+                  (frame (hermes-transport-json-parse text))
+                  (method (hermes-transport--get frame 'method))
+                  (params (hermes-transport--get frame 'params)))
+             (hermes-dashboard-transport--handle-frame
+              client
+              (format
+               "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":%s}"
+               (json-serialize (hermes-transport--get frame 'id))
+               (pcase method
+                 ("session.create"
+                  (if (alist-get 'cwd params)
+                      "{\"session_id\":\"sid-new\",\"cwd\":\"/srv/project\"}"
+                    "{\"session_id\":\"sid-new\"}"))
+                 ("session.cwd.set" "{\"cwd\":\"/srv/project\"}")
+                 ("session.control.read"
+                  (concat "{\"control\":{\"goal\":null,\"loop\":null,"
+                          "\"heartbeat\":null,\"revision\":\"\","
+                          "\"updated_at\":0}}"))
+                 ("config.set" "{\"key\":\"ok\"}")
+                 (_ (ert-fail (format "Unexpected frame: %s" text))))))))
+         (should submitted)
+         (cl-flet ((method-p (frame method)
+                    (equal (hermes-transport--get frame 'method) method))
+                   (params (frame)
+                    (hermes-transport--get frame 'params)))
+           (let* ((sent (mapcar #'hermes-transport-json-parse (nreverse frames)))
+                  (creates (mapcar #'params
+                                   (cl-remove-if-not
+                                    (lambda (frame) (method-p frame "session.create"))
+                                    sent)))
+                  (sets (mapcar (lambda (frame) (alist-get 'key (params frame)))
+                                (cl-remove-if-not
+                                 (lambda (frame) (method-p frame "config.set"))
+                                 sent))))
+             (should (= (length creates) 1))
+             (should (equal (alist-get 'model (car creates)) "gpt-5"))
+             (should (equal (alist-get 'provider (car creates)) "openai"))
+             (should (equal sets '("reasoning")))))
+         (should-not hermes-chat--dashboard-create-model)
+         (should-not hermes-chat--dashboard-create-provider))))))
 
 (ert-deftest hermes-chat-dashboard-retry-overrides-are-non-replacing ()
   "Concurrent retry callers preserve the first owner and send one batch."
@@ -2356,106 +2369,6 @@ indicator is on, and not at all when it is off."
          (should-not hermes-chat--dashboard-active-session-id)
          (should-not (bound-and-true-p hermes-chat--session-bootstrap))
          (should-not hermes-chat--create-override-owner))))))
-
-(ert-deftest hermes-chat-dashboard-stale-model-result-does-not-prompt ()
-  "A model result for a replaced session rejects without prompting."
-  (let ((client (hermes-test--dashboard-client)) resolve prompted continued rejected)
-    (cl-letf (((symbol-function 'hermes-dashboard-transport-config-set)
-               (lambda (_client _key _value &rest args)
-                 (setq resolve (plist-get args :resolve))))
-              ((symbol-function 'yes-or-no-p)
-               (lambda (&rest _) (setq prompted t) t)))
-      (hermes-test-with-chat-buffer
-       (setq hermes-chat--dashboard-client client
-             hermes-chat--dashboard-session-ready-p t
-             hermes-chat--dashboard-active-session-id "sid-old"
-             hermes-chat--dashboard-create-model "gpt-expensive")
-       (hermes-chat--dashboard-apply-create-overrides
-        client (lambda () (setq continued t))
-        hermes-chat--lifecycle-generation (lambda (message) (setq rejected message)))
-       (setq hermes-chat--dashboard-active-session-id "sid-new")
-       (funcall resolve '((confirm_required . t)))
-       (should-not prompted)
-       (should-not continued)
-       (should rejected)
-       (should-not hermes-chat--create-override-owner)
-       (should (equal hermes-chat--create-overrides-retry-session-id "sid-old"))
-       (should hermes-chat--dashboard-create-model)))))
-
-(ert-deftest hermes-chat-dashboard-model-confirmation-revalidates-after-prompt ()
-  "Replacing the session during confirmation prevents the confirmed retry."
-  (let ((client (hermes-test--dashboard-client)) calls continued rejected)
-    (cl-letf (((symbol-function 'hermes-dashboard-transport-config-set)
-               (lambda (_client _key _value &rest args)
-                 (setq calls (1+ (or calls 0)))
-                 (funcall (plist-get args :resolve) '((confirm_required . t)))))
-              ((symbol-function 'yes-or-no-p)
-               (lambda (&rest _)
-                 (setq hermes-chat--dashboard-active-session-id "sid-new")
-                 t)))
-      (hermes-test-with-chat-buffer
-       (setq hermes-chat--dashboard-client client
-             hermes-chat--dashboard-session-ready-p t
-             hermes-chat--dashboard-active-session-id "sid-old"
-             hermes-chat--dashboard-create-model "gpt-expensive")
-       (hermes-chat--dashboard-apply-create-overrides
-        client (lambda () (setq continued t))
-        hermes-chat--lifecycle-generation (lambda (message) (setq rejected message)))
-       (should (= calls 1))
-       (should-not continued)
-       (should rejected)
-       (should-not hermes-chat--create-override-owner)
-       (should (equal hermes-chat--create-overrides-retry-session-id "sid-old"))
-       (should hermes-chat--dashboard-create-model)))))
-
-(ert-deftest hermes-chat-dashboard-repeated-model-confirmation-rejects ()
-  "A confirmed retry that still requires confirmation rejects without continuing."
-  (let ((client (hermes-test--dashboard-client)) calls continued rejected)
-    (cl-letf (((symbol-function 'hermes-dashboard-transport-config-set)
-               (lambda (_client _key _value &rest args)
-                 (setq calls (1+ (or calls 0)))
-                 (funcall (plist-get args :resolve) '((confirm_required . t)))))
-              ((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
-      (hermes-test-with-chat-buffer
-       (setq hermes-chat--dashboard-client client
-             hermes-chat--dashboard-session-ready-p t
-             hermes-chat--dashboard-active-session-id "sid-old"
-             hermes-chat--dashboard-create-model "gpt-expensive")
-       (hermes-chat--dashboard-apply-create-overrides
-        client (lambda () (setq continued t))
-        hermes-chat--lifecycle-generation (lambda (message) (setq rejected message)))
-       (should (= calls 2))
-       (should-not continued)
-       (should rejected)
-       (should-not hermes-chat--create-override-owner)
-       (should (equal hermes-chat--create-overrides-retry-session-id "sid-old"))
-       (should hermes-chat--dashboard-create-model)))))
-
-(ert-deftest hermes-chat-dashboard-confirmed-retry-sync-failure-settles-origin ()
-  "A synchronous confirmed-retry error or quit releases exact ownership."
-  (dolist (signal '(error quit))
-    (let ((client (hermes-test--dashboard-client)) calls resolve rejected)
-      (cl-letf (((symbol-function 'hermes-dashboard-transport-config-set)
-                 (lambda (_client _key _value &rest args)
-                   (setq calls (1+ (or calls 0)))
-                   (if (= calls 1)
-                       (setq resolve (plist-get args :resolve))
-                     (signal signal nil))))
-                ((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
-        (hermes-test-with-chat-buffer
-         (setq hermes-chat--dashboard-client client
-               hermes-chat--dashboard-session-ready-p t
-               hermes-chat--dashboard-active-session-id "sid-old"
-               hermes-chat--dashboard-create-model "gpt-expensive")
-         (hermes-chat--dashboard-apply-create-overrides
-          client (lambda () (ert-fail "failure must not continue"))
-          hermes-chat--lifecycle-generation (lambda (message) (setq rejected message)))
-         (funcall resolve '((confirm_required . t)))
-         (should (= calls 2))
-         (should rejected)
-         (should-not hermes-chat--create-override-owner)
-         (should (equal hermes-chat--create-overrides-retry-session-id "sid-old"))
-         (should hermes-chat--dashboard-create-model))))))
 
 (ert-deftest hermes-chat-dashboard-create-uses-chat-working-directory ()
   "A fresh session starts in its gateway working directory."
@@ -3158,8 +3071,9 @@ indicator is on, and not at all when it is off."
          (should-not hermes-chat--dashboard-create-fast-p))))))
 
 (ert-deftest hermes-chat-dashboard-sync-override-failure-settles-origin ()
-  "Synchronous model and non-model failures release exact override ownership."
-  (dolist (spec '((model error) (reasoning quit)))
+  "Synchronous non-model failures release exact override ownership."
+  (dolist (spec '((reasoning quit)))
+
     (let ((client (hermes-test--dashboard-client)) rejected)
       (cl-letf (((symbol-function 'hermes-dashboard-transport-config-set)
                  (lambda (&rest _) (signal (cadr spec) nil))))
@@ -3167,10 +3081,8 @@ indicator is on, and not at all when it is off."
          (setq hermes-chat--dashboard-client client
                hermes-chat--dashboard-session-ready-p t
                hermes-chat--dashboard-active-session-id "sid-old")
-         (pcase (car spec)
-           ('model (setq hermes-chat--dashboard-create-model "gpt"))
-           ('reasoning
-            (setq hermes-chat--dashboard-create-reasoning-effort "high")))
+         (setq hermes-chat--dashboard-create-reasoning-effort "high")
+
          (hermes-chat--dashboard-apply-create-overrides
           client (lambda () (ert-fail "failure must not continue"))
           hermes-chat--lifecycle-generation (lambda (message) (setq rejected message)))
