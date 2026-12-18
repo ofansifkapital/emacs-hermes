@@ -1925,7 +1925,7 @@ indicator is on, and not at all when it is off."
                  (make-hermes-dashboard-transport-client
                   :websocket 'fake-websocket
                   :callback (plist-get args :callback))))
-              ((symbol-function 'hermes-dashboard-transport-config-set)
+              ((symbol-function 'hermes-chat--dashboard-switch-model)
                (lambda (_client _key _value &rest args)
                  (setq config-session (plist-get args :session-id))
                  (funcall (plist-get args :resolve) '((ok . t)))))
