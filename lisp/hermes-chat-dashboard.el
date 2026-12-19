@@ -1325,6 +1325,17 @@ The shared CLIENT contributes no session identity on a shared socket."
        result '(stored_session_id resumed session_key))
       active-id))
 
+(defun hermes-chat--result-execution-generation (result)
+  "Return the running turn's generation in a session RESULT, or nil.
+`session.resume' on the Hermes 1.0 gateway answers with the running
+turn's `execution_generation' beside `running' t, so a chat that resumes
+a turn in progress holds the right number before its first live event.
+An idle session, an older backend, or a non-integer yields nil."
+  (when-let* ((generation (hermes-transport--get result 'execution_generation))
+              ((integerp generation))
+              ((eq (hermes-transport--get result 'running) t)))
+    generation))
+
 (defun hermes-chat--dashboard-record-session (client result)
   "Record live and durable session identifiers from RPC RESULT in this buffer.
 CLIENT is the shared transport client; it is used only to bind the
@@ -1337,7 +1348,8 @@ shared client."
       (setq hermes-chat--dashboard-active-session-id active-id
             hermes-chat--session-id stored-id
             hermes-chat--dashboard-session-ready-p t
-            hermes-chat--execution-generation nil
+            hermes-chat--execution-generation
+            (hermes-chat--result-execution-generation result)
             hermes-chat--busy-input-mode nil
             hermes-chat--busy-input-mode-asked-p nil)
       (hermes-chat-todos--attach
