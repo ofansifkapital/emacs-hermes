@@ -2720,7 +2720,8 @@ With no live session, keep the title as local session metadata."
 (defun hermes-chat--apply-session-title (title)
   "Record TITLE without updating the server or project-specific buffer name."
   (setq hermes-chat--title title)
-  (force-mode-line-update))
+  (force-mode-line-update)
+  (hermes-chat--status-rule-sync))
 
 (defun hermes-chat--should-apply-title-p (title current manual-p)
   "Return non-nil when TITLE should replace CURRENT session metadata.
