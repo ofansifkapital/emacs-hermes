@@ -124,9 +124,9 @@
         (should (equal (alist-get 'method create) "session.create"))
         (let ((params (alist-get 'params create)))
           (should (equal (alist-get 'profile params) "study-eval"))
-          (should (equal (alist-get 'messages params) []))
+          (should-not (assq 'messages params))
           (should (eq (alist-get 'hidden params) t))
-          (should (eq (alist-get 'close_on_disconnect params) t)))
+          (should-not (assq 'close_on_disconnect params)))
         ;; A create-time notification cannot cause submission or completion.
         (hermes-request-test--event h-client "message.complete" '((status . "complete") (text . "old")))
         (should (= (length h-frames) 1))

@@ -338,137 +338,75 @@
        (error . ((message . "boom")))))
     (should (string-match-p "boom" rejected))))
 
-(defvar hermes-test--create-frames nil
-  "Params of the session.create frames the test backend received, newest first.")
-
-(defvar hermes-test--create-on-send nil
-  "Hook run by the test backend before it answers a session.create frame.")
-
-(defun hermes-test--create-backend (client fields refused-sources)
-  "Return a send function standing in for the session.create backend.
-It answers 4001 `invalid_params' naming FIELDS to a frame whose source is
-in REFUSED-SOURCES, and resolves any other frame.  Frames are collected in
-`hermes-test--create-frames'."
-  (setq hermes-test--create-frames nil)
-  (lambda (_ws text)
-    (let* ((frame (hermes-transport-json-parse text))
-           (id (alist-get 'id frame))
-           (params (alist-get 'params frame)))
-      (push params hermes-test--create-frames)
-      (when hermes-test--create-on-send (funcall hermes-test--create-on-send))
-      (hermes-dashboard-transport--handle-frame
-       client
-       (if (member (alist-get 'source params) refused-sources)
-           (format (concat "{\"jsonrpc\":\"2.0\",\"id\":%S,\"error\":"
-                           "{\"code\":4001,\"message\":\"invalid_params\","
-                           "\"data\":{\"reason\":\"invalid_params\",\"fields\":%s}}}")
-                   id (json-serialize (vconcat fields)))
-         (format "{\"jsonrpc\":\"2.0\",\"id\":%S,\"result\":{\"session_id\":\"s1\"}}" id))))))
-
-(ert-deftest hermes-dashboard-session-create-resends-as-gateway-takes-it ()
-  "A 4001 naming `source' and the empty seed resends once, relabelled, seedless."
+(ert-deftest hermes-dashboard-session-create-sends-the-canonical-frame ()
+  "Every create key set sends one frame in the shape Hermes 1.0 takes."
   (let* ((client (hermes-test--dashboard-client))
+         (frames nil)
          (hermes-dashboard-transport-request-timeout nil)
          (hermes-dashboard-transport-websocket-send-function
-          (hermes-test--create-backend client '("source" "messages") '("emacs")))
-         result rejected)
+          (lambda (_ws text)
+            (push (cdr (assq 'params
+                             (hermes-dashboard-transport--decode-frame text)))
+                  frames))))
     (hermes-dashboard-transport-session-create
-     client :profile "default" :title "t" :messages []
-     :resolve (lambda (value) (setq result value))
-     :reject (lambda (message) (setq rejected message)))
-    (should (equal (alist-get 'session_id result) "s1"))
-    (should-not rejected)
-    (setq hermes-test--create-frames (nreverse hermes-test--create-frames))
-    (should (= 2 (length hermes-test--create-frames)))
-    (should (equal (alist-get 'source (nth 0 hermes-test--create-frames)) "emacs"))
-    (should (assq 'messages (nth 0 hermes-test--create-frames)))
-    (should (equal (alist-get 'source (nth 1 hermes-test--create-frames)) "tui"))
-    (should-not (assq 'messages (nth 1 hermes-test--create-frames)))
-    (should (equal (alist-get 'title (nth 1 hermes-test--create-frames)) "t"))
-    (should (equal (alist-get 'profile (nth 1 hermes-test--create-frames)) "default"))
-    (should (= 0 (hash-table-count (hermes-dashboard-transport-client-pending client))))))
+     client :cols 80 :messages [] :title "t" :profile "default" :cwd "/w"
+     :cwd-explicit t :model "m" :provider "p" :reasoning-effort "high"
+     :fast t :hidden t :close-on-disconnect t :follow-profile-config t
+     :resolve #'ignore :reject #'ignore)
+    (should (= 1 (length frames)))
+    (should (equal (car frames)
+                   '((title . "t") (profile . "default") (cwd . "/w")
+                     (model . "m") (provider . "p") (reasoning . "high")
+                     (service_tier . "priority") (hidden . t)
+                     (follow_profile_config . t) (source . "tui"))))
+    (dolist (key '(cols messages fast reasoning_effort close_on_disconnect
+                     cwd_explicit))
+      (should-not (assq key (car frames))))))
 
-(ert-deftest hermes-dashboard-session-create-sends-the-first-frame-as-before ()
-  "A backend that takes the frame sees one request: source `emacs', seed intact."
+(ert-deftest hermes-dashboard-session-create-omits-unset-keys ()
+  "A create carrying only a title sends that title and the source."
   (let* ((client (hermes-test--dashboard-client))
+         (frames nil)
          (hermes-dashboard-transport-request-timeout nil)
          (hermes-dashboard-transport-websocket-send-function
-          (hermes-test--create-backend client nil nil))
-         result rejected)
+          (lambda (_ws text)
+            (push (cdr (assq 'params
+                             (hermes-dashboard-transport--decode-frame text)))
+                  frames))))
     (hermes-dashboard-transport-session-create
-     client :profile "default" :messages []
-     :resolve (lambda (value) (setq result value))
-     :reject (lambda (message) (setq rejected message)))
-    (should (equal (alist-get 'session_id result) "s1"))
-    (should-not rejected)
-    (should (= 1 (length hermes-test--create-frames)))
-    (should (equal (alist-get 'source (car hermes-test--create-frames)) "emacs"))
-    (should (assq 'messages (car hermes-test--create-frames)))))
+     client :title "t" :resolve #'ignore :reject #'ignore)
+    (should (= 1 (length frames)))
+    (should (equal (car frames) '((title . "t") (source . "tui"))))))
 
-(ert-deftest hermes-dashboard-session-create-passes-other-refusals-through ()
-  "A refusal naming anything but `source'/the empty seed reaches the caller once."
+(ert-deftest hermes-dashboard-session-create-passes-a-refusal-through-once ()
+  "A refused frame reaches REJECT once with its code; nothing is resent."
   (let* ((client (hermes-test--dashboard-client))
+         (frames 0)
+         (rejections 0)
+         rejected
          (hermes-dashboard-transport-request-timeout nil)
          (hermes-dashboard-transport-websocket-send-function
-          (hermes-test--create-backend client '("title") '("emacs")))
-         result rejected)
+          (lambda (_ws text)
+            (setq frames (1+ frames))
+            (hermes-dashboard-transport--handle-frame
+             client
+             (format (concat "{\"jsonrpc\":\"2.0\",\"id\":%S,\"error\":"
+                             "{\"code\":4001,\"message\":\"bad source\","
+                             "\"data\":{\"reason\":\"invalid_params\","
+                             "\"fields\":[\"source\"]}}}")
+                     (cdr (assq 'id
+                                (hermes-dashboard-transport--decode-frame
+                                 text))))))))
     (hermes-dashboard-transport-session-create
-     client :title "t"
-     :resolve (lambda (value) (setq result value))
-     :reject (lambda (message) (setq rejected message)))
-    (should-not result)
+     client :title "t" :resolve #'ignore
+     :reject (lambda (message)
+               (setq rejections (1+ rejections) rejected message)))
+    (should (= 1 frames))
+    (should (= 1 rejections))
     (should (stringp rejected))
     (should (eql (get-text-property 0 'hermes-rpc-code rejected) 4001))
-    (should (string-match-p "invalid_params" rejected))
-    (should (= 1 (length hermes-test--create-frames)))))
-
-(ert-deftest hermes-dashboard-session-create-retries-once ()
-  "A refusal of the resent frame reaches the caller; nothing loops."
-  (let* ((client (hermes-test--dashboard-client))
-         (hermes-dashboard-transport-request-timeout nil)
-         (hermes-dashboard-transport-websocket-send-function
-          (hermes-test--create-backend client '("source") '("emacs" "tui")))
-         result rejected)
-    (hermes-dashboard-transport-session-create
-     client :title "t"
-     :resolve (lambda (value) (setq result value))
-     :reject (lambda (message) (setq rejected message)))
-    (should-not result)
-    (should (eql (get-text-property 0 'hermes-rpc-code rejected) 4001))
-    (should (= 2 (length hermes-test--create-frames)))))
-
-(ert-deftest hermes-dashboard-session-create-keeps-a-nonempty-seed ()
-  "A refused non-empty seed is not dropped behind the caller's back."
-  (let* ((client (hermes-test--dashboard-client))
-         (hermes-dashboard-transport-request-timeout nil)
-         (hermes-dashboard-transport-websocket-send-function
-          (hermes-test--create-backend client '("messages") '("emacs")))
-         result rejected)
-    (hermes-dashboard-transport-session-create
-     client :messages [((role . "user") (content . "hi"))]
-     :resolve (lambda (value) (setq result value))
-     :reject (lambda (message) (setq rejected message)))
-    (should-not result)
-    (should (eql (get-text-property 0 'hermes-rpc-code rejected) 4001))
-    (should (= 1 (length hermes-test--create-frames)))))
-
-(ert-deftest hermes-dashboard-session-create-retry-obeys-the-caller-guard ()
-  "The resend is retired with the caller: no second frame once its guard fails."
-  (let* ((client (hermes-test--dashboard-client))
-         (live t)
-         (hermes-dashboard-transport-request-timeout nil)
-         (hermes-dashboard-transport-dispatch-guard (lambda () live))
-         (hermes-test--create-on-send (lambda () (setq live nil)))
-         (hermes-dashboard-transport-websocket-send-function
-          (hermes-test--create-backend client '("source") '("emacs")))
-         result rejected)
-    (hermes-dashboard-transport-session-create
-     client :title "t"
-     :resolve (lambda (value) (setq result value))
-     :reject (lambda (message) (setq rejected message)))
-    (should-not result)
-    (should (equal rejected "Retired browser operation"))
-    (should (= 1 (length hermes-test--create-frames)))))
+    (should (= 0 (hash-table-count
+                 (hermes-dashboard-transport-client-pending client))))))
 
 (ert-deftest hermes-dashboard-session-info-sends-only-the-session-id ()
   "The `session.info' frame carries the session id and nothing else."
