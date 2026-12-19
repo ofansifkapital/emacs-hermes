@@ -1988,10 +1988,18 @@ Fill EXCHANGES settled exchanges first, then stream into a fresh reply."
   (let ((footer (hermes-test--footer)))
     (get-text-property (string-match (regexp-quote needle) footer) 'face footer)))
 
+(defmacro hermes-test--with-plain-rule (&rest body)
+  "Run BODY in a chat buffer whose running rule keeps the dot and word.
+It is `hermes-test-with-chat-buffer' under the `plain' busy
+indicator: the tests written before the busy face pin the plain line."
+  (declare (indent 0))
+  `(let ((hermes-chat-busy-indicator 'plain))
+     (hermes-test-with-chat-buffer ,@body)))
+
 (ert-deftest hermes-chat-status-rule-shows-running-turn-and-ticks ()
   "Active turns show the lifecycle word, elapsed time, tool and queue count."
   (save-window-excursion
-    (hermes-test-with-chat-buffer
+    (hermes-test--with-plain-rule
      (switch-to-buffer (current-buffer))
      (should (equal-including-properties (hermes-test--footer) (hermes-test--plain-footer)))
      (setq hermes-chat--dashboard-running-p t)
@@ -2177,7 +2185,7 @@ after the file name is detached again."
     (let ((hermes-chat-stream-format-delay 0.01)
           (undo-in-region nil) (last-command nil)
           (chunks 0) (clocks nil) producer)
-      (hermes-test-with-chat-buffer
+      (hermes-test--with-plain-rule
        (let* ((chat (current-buffer))
               (writer (selected-window))
               (reader (split-window-right)))
@@ -2293,7 +2301,7 @@ after the file name is detached again."
 (ert-deftest hermes-chat-status-rule-fits-narrow-windows ()
   "Activity truncates first; the status word, clock and count stay visible."
   (save-window-excursion
-    (hermes-test-with-chat-buffer
+    (hermes-test--with-plain-rule
      (switch-to-buffer (current-buffer))
      (delete-other-windows)
      (split-window nil 40 t)
@@ -2353,7 +2361,7 @@ after the file name is detached again."
   "Every window keeps one-line footers when a sibling remaps to larger glyphs."
   (skip-unless (display-graphic-p))
   (save-window-excursion
-    (hermes-test-with-chat-buffer
+    (hermes-test--with-plain-rule
      (switch-to-buffer (current-buffer))
      (delete-other-windows)
      (goto-char (point-max))
@@ -2422,7 +2430,7 @@ The activity goes before the quiet hint, which goes before task segments."
 (ert-deftest hermes-chat-status-rule-stays-one-line-with-long-multiline-tool ()
   "Long multiline tool text, wide glyphs, quiet, tasks and queue share one line."
   (save-window-excursion
-    (hermes-test-with-chat-buffer
+    (hermes-test--with-plain-rule
      (switch-to-buffer (current-buffer))
      (delete-other-windows)
      (dotimes (i 3)
@@ -2506,10 +2514,189 @@ The activity goes before the quiet hint, which goes before task segments."
    (should (equal-including-properties (hermes-chat--separator)
                                        (hermes-chat--status-rule-line nil)))))
 
+(defun hermes-test--rule-width (line width)
+  "Return LINE's display width in a window WIDTH columns wide.
+A stretch space counts up to the column it aligns what follows it to."
+  (let ((column 0) (pos 0))
+    (while (< pos (length line))
+      (let* ((display (get-text-property pos 'display line))
+             (space (and (consp display) (eq (car display) 'space)
+                         (cdr display)))
+             (align (plist-get space :align-to)))
+        (cond
+         ((eq align 'right) (setq column width))
+         ((consp align)
+          (setq column (max column (- width (caddr align)))))
+         (space (setq column (+ column (plist-get space :width))))
+         (t (setq column (+ column (char-width (aref line pos))))))
+        (setq pos (1+ pos))))
+    column))
+
+(defun hermes-test--busy-verb (head)
+  "Return the verb of a busy HEAD's plain text."
+  (replace-regexp-in-string
+   "\\`.* \\([a-z]+\\)…\\'" "\\1"
+   (string-trim (car (split-string head " · ")))))
+
+(ert-deftest hermes-chat-status-rule-running-head-is-the-tui-busy-face-and-verb ()
+  "A turn that simply runs opens with the TUI's busy face and a verb."
+  (hermes-test-with-chat-buffer
+   (setq hermes-chat--status-rule-start (float-time))
+   (let ((rule (substring-no-properties (hermes-chat--status-rule-text 200))))
+     (should (seq-some (lambda (face) (string-prefix-p face rule))
+                       hermes-chat--busy-faces))
+     (should (member (hermes-test--busy-verb rule) hermes-chat--busy-verbs))
+     (should (string-match-p "… +· [0-9]+s\\'" rule))
+     (should-not (string-match-p "Running\\\|●" rule))
+     (should (eq 'hermes-chat-turn-running
+                 (get-text-property 0 'face
+                                    (hermes-chat--status-rule-text 200)))))))
+
+(ert-deftest hermes-chat-status-rule-busy-head-rotates-every-three-seconds ()
+  "A new face and verb arrive every `hermes-chat--busy-period' seconds."
+  (hermes-test-with-chat-buffer
+   (setq hermes-chat--status-rule-start 1000.0)
+   (let ((head (lambda (elapsed)
+                 (cl-letf (((symbol-function 'float-time)
+                            (lambda () (+ 1000.0 elapsed))))
+                   (substring-no-properties (hermes-chat--busy-head "0s")))))
+         (pairs nil))
+     (dolist (elapsed '(0.2 2.9 3.2 6.2 9.2 45.5))
+       (push (funcall head elapsed) pairs))
+     (setq pairs (nreverse pairs))
+     ;; One pair per period, the next period the next pair, 15 in all.
+     (should (equal (nth 0 pairs) (nth 1 pairs)))
+     (should-not (equal (nth 1 pairs) (nth 2 pairs)))
+     (should-not (equal (nth 2 pairs) (nth 3 pairs)))
+     (should-not (equal (nth 3 pairs) (nth 4 pairs)))
+     (should (equal (nth 0 pairs) (nth 5 pairs)))
+     (dolist (text pairs)
+       (should (member (hermes-test--busy-verb text)
+                       hermes-chat--busy-verbs))))))
+
+(ert-deftest hermes-chat-status-rule-busy-head-keeps-its-width ()
+  "Every face, 3 to 11 columns wide, leaves the clock on one column."
+  (hermes-test-with-chat-buffer
+   (setq hermes-chat--status-rule-start 1000.0)
+   (let ((clocks nil))
+     (dotimes (tick 15)
+       (cl-letf (((symbol-function 'float-time)
+                  (lambda () (+ 1000.0
+                                (* tick hermes-chat--busy-period) 0.5))))
+         (push (hermes-test--rule-width (hermes-chat--busy-head "0s") 80)
+               clocks)))
+     (should (= 1 (length (delete-dups clocks))))
+     (should (= 15 (length hermes-chat--busy-faces)))
+     (should (= (length hermes-chat--busy-faces)
+                (length hermes-chat--busy-verbs))))))
+
+(ert-deftest hermes-chat-status-rule-plain-indicator-keeps-the-dot-and-word ()
+  "With `plain' the head is the dot, Running and the clock, as before."
+  (should (custom-variable-p 'hermes-chat-busy-indicator))
+  (let ((hermes-chat-busy-indicator 'plain))
+    (hermes-test-with-chat-buffer
+     (setq hermes-chat--status-rule-start (float-time))
+     (should (equal "● Running 0s"
+                    (substring-no-properties
+                     (hermes-chat--status-rule-text 200)))))))
+
+(ert-deftest hermes-chat-status-rule-other-states-keep-the-dot ()
+  "Waiting, interrupting, offline, error and connecting keep the dot."
+  (dolist (case '(("Waiting for you" . warning) ("Interrupting" . warning)
+                  ("Offline" . warning) ("Error" . error)
+                  ("Connecting" . shadow)))
+    (should (equal (concat "● " (car case) " 0s")
+                   (substring-no-properties
+                    (hermes-chat--status-rule-head
+                     (car case) (cdr case) "0s"))))))
+
+(ert-deftest hermes-chat-status-rule-busy-face-needs-its-font ()
+  "Without a font for every face the running head keeps the dot."
+  (hermes-test-with-chat-buffer
+   (setq hermes-chat--status-rule-start 1000.0)
+   (cl-letf (((symbol-function 'char-displayable-p)
+              (lambda (&rest _) nil)))
+     (should (equal "● Running 0s"
+                    (substring-no-properties
+                     (hermes-chat--status-rule-head
+                      "Running" 'hermes-chat-turn-running "0s")))))))
+
+(ert-deftest hermes-chat-status-rule-narrow-rule-keeps-dot-and-clock ()
+  "A window too narrow for the busy head keeps the dot, clock and count."
+  (hermes-test-with-chat-buffer
+   (setq hermes-chat--status-rule-start 1000.0
+         hermes-chat--queued-messages '((:id "a") (:id "b")))
+   (cl-letf (((symbol-function 'float-time) (lambda () 1000.5)))
+     (should (equal "● 0s · 2 queued"
+                    (substring-no-properties
+                     (hermes-chat--status-rule-text 40))))
+     (should (string-match-p "… +· 0s · 2 queued\\'"
+                             (substring-no-properties
+                              (hermes-chat--status-rule-text 41)))))))
+
+(ert-deftest hermes-chat-status-rule-shows-the-session-title-at-its-right-end ()
+  "The session title, in its concise form, closes the rule at the right."
+  (hermes-test-with-chat-buffer
+   (setq hermes-chat--title
+         (concat "ofansifkapital/emacs-hermes: post-switch tests"
+                 "--20261215T115915.387971Z--emacs"))
+   (hermes-chat--notify-state-change)
+   (hermes-test--event-loop-barrier)
+   (let ((footer (cdr (ewoc-get-hf hermes-chat--ewoc))))
+     (should (string-suffix-p "ofansifkapital/emacs-hermes: post-switch tests"
+                              (substring footer 0 -1)))
+     (should (eq 'hermes-chat-status-title
+                 (get-text-property (- (length footer) 2) 'face footer)))
+     (should (equal-including-properties (hermes-chat--separator)
+                                         (hermes-chat--status-rule-line nil))))))
+
+(ert-deftest hermes-chat-status-rule-title-takes-the-room-the-rule-leaves ()
+  "The rule comes first: the title takes what is left, or stays away."
+  (hermes-test-with-chat-buffer
+   (setq hermes-chat--title (make-string 60 ?t)
+         hermes-chat--status-rule-start 1000.0)
+   (cl-letf (((symbol-function 'float-time) (lambda () 1000.5)))
+     (let ((fits (lambda (width)
+                   (lambda (line)
+                     (<= (hermes-test--rule-width line width) (1- width))))))
+       ;; Nothing else on the rule: a wide window shows the whole title.
+       (let ((text (hermes-chat--status-rule-text (funcall fits 120))))
+         (should (equal (make-string 60 ?t)
+                        (substring-no-properties
+                         (hermes-chat--status-rule-title (funcall fits 120)
+                                                         text)))))
+       ;; A narrower window cuts the title at its end; the rule is whole.
+       (let* ((text (hermes-chat--status-rule-text (funcall fits 70)))
+              (cut (hermes-chat--status-rule-title (funcall fits 70) text)))
+         (should (= 34 (length cut)))
+         (should (string-suffix-p "…" (substring-no-properties cut)))
+         (should (string-prefix-p (substring cut 0 -1) (make-string 60 ?t)))
+         (should (string-match-p "…" text)))
+       ;; Under eight columns the title stays away.
+       (let ((text (hermes-chat--status-rule-text (funcall fits 42))))
+         (should-not (hermes-chat--status-rule-title (funcall fits 42) text)))
+       ;; A tool summary that fills the line pushes the title out, as
+       ;; the owner asked: the rule is the base's, whole.
+       (puthash "t1" (concat "terminal: " (make-string 90 ?x))
+                (hermes-chat--active-tools-table))
+       (let ((text (substring-no-properties
+                    (hermes-chat--status-rule-text (funcall fits 120)))))
+         (should-not (hermes-chat--status-rule-title (funcall fits 120) text))
+         (should (string-suffix-p "…" (string-trim-right text))))))))
+
+(ert-deftest hermes-chat-status-rule-title-follows-a-rename ()
+  "A title recorded without a turn still reaches the rule."
+  (hermes-test-with-chat-buffer
+   (hermes-chat--apply-session-title "renamed--20261219T140000.000000Z--emacs")
+   (hermes-test--event-loop-barrier)
+   (should (string-suffix-p "renamed"
+                            (substring (cdr (ewoc-get-hf hermes-chat--ewoc))
+                                       0 -1)))))
+
 (ert-deftest hermes-chat-queue-lines-render-update-and-open-panel ()
   "Queued messages are dim buttons above the rule that open the queue panel."
   (save-window-excursion
-    (hermes-test-with-chat-buffer
+    (hermes-test--with-plain-rule
      (switch-to-buffer (current-buffer))
      (delete-other-windows)
      (setq hermes-chat--dashboard-running-p t)
@@ -2669,7 +2856,7 @@ A passive-only sequence over the same pending read still schedules none."
   "Silence past the threshold appends a quiet clock that the next event clears.
 Only admitted transport events count; the rule's own ticks do not."
   (save-window-excursion
-    (hermes-test-with-chat-buffer
+    (hermes-test--with-plain-rule
      (switch-to-buffer (current-buffer))
      (setq hermes-chat--dashboard-running-p t)
      (hermes-chat--set-header-state :status 'running :activity "Running")

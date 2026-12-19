@@ -517,11 +517,15 @@ changes.  The arrow expands it to the items (=☑= done, =▶= in progress,
 ** Turn status and queued messages
 
 While a turn runs, the rule above the composer shows its state, elapsed time,
-current tool, task progress and queued count, for example
-=● Running 0:42 · terminal: make check · ☐ 3/5 · 2 queued=.  Narrow windows
-drop the tool first, then the task progress.  After a turn ends the rule shows
-its duration (=✓ 12s=) for =hermes-chat-status-rule-linger= seconds.  The
-clock ticks only while the chat is visible.
+current tool, task progress and queued count, opened as the Hermes TUI opens
+its status rule: a busy face and a verb change every three seconds, as in
+=(◔_◔) cogitating… · 0:42 · terminal: make check · ☐ 3/5 · 2 queued=.
+Set =hermes-chat-busy-indicator= to =plain= for the dot and the word =Running=
+instead.  Narrow windows drop the tool first, then the task progress.  After a
+turn ends the rule shows its duration (=✓ 12s=) for
+=hermes-chat-status-rule-linger= seconds.  The clock ticks only while the chat
+is visible.  The session title takes the rule's right end when the rule
+leaves room for it; a tool summary that fills the line pushes it out.
 
 Queued messages are listed as dim lines just above the rule, one per message;
 activate a line to open the queue panel on that message.

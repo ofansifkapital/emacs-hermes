@@ -45,12 +45,14 @@
 (require 'hermes-dashboard-api)
 (require 'hermes-transport)
 (require 'hermes-session-control)
+(require 'hermes-session-title)
 
 (autoload 'hermes-preview-open "hermes-preview")
 
 (defvar hermes-instance)
 (defvar hermes-instances)
 (defvar hermes-chat--profile)
+(defvar hermes-chat--title)
 
 (defmacro hermes-chat--in-buffer (buffer &rest body)
   "Evaluate BODY in BUFFER when it is live, else do nothing.
@@ -3729,6 +3731,55 @@ Segments carrying their own PROPERTY, such as a clickable count's
   "Face for the running-turn status word on the composer rule."
   :group 'hermes)
 
+(defface hermes-chat-status-title
+  '((t :inherit font-lock-function-name-face :weight bold))
+  "Face for the session title at the right end of the composer rule."
+  :group 'hermes)
+
+(defcustom hermes-chat-busy-indicator 'kaomoji
+  "How the rule above the composer marks a turn that is simply running.
+`kaomoji' shows the Hermes TUI's busy face and a verb that changes
+every `hermes-chat--busy-period' seconds; `plain' shows the dot and
+the word Running."
+  :type '(choice (const :tag "Busy face and verb, as the TUI" kaomoji)
+                 (const :tag "Dot and the word Running" plain))
+  :group 'hermes)
+
+(defconst hermes-chat--busy-faces
+  '("(｡•́︿•̀｡)"
+    "(◔_◔)"
+    "(¬‿¬)"
+    "( •_•)>⌐■-■"
+    "(⌐■_■)"
+    "(´･_･`)"
+    "◉_◉"
+    "(°ロ°)"
+    "( ˘⌣˘)♡"
+    "ヽ(>∀<☆)☆"
+    "٩(๑❛ᴗ❛๑)۶"
+    "(⊙_⊙)"
+    "(¬_¬)"
+    "( ͡° ͜ʖ ͡°)"
+    "ಠ_ಠ")
+  "The Hermes TUI's 15 busy faces, in its order.
+Each is one face of ui-tui/src/i18n/en/content.ts in Hermes Agent.")
+
+(defconst hermes-chat--busy-verbs
+  '("pondering" "contemplating" "musing" "cogitating" "ruminating"
+    "deliberating" "mulling" "reflecting" "processing" "reasoning"
+    "analyzing" "computing" "synthesizing" "formulating" "brainstorming")
+  "The Hermes TUI's 15 busy verbs, in its order.
+Each is one word of ui-tui/src/content/verbs.ts in Hermes Agent.")
+
+(defconst hermes-chat--busy-period 3
+  "Seconds a busy face and verb stay before the next pair.
+The rule's one-second tick advances them; the TUI's 2.5 would need
+a timer of its own.")
+
+(defconst hermes-chat--busy-face-width
+  (apply #'max (mapcar #'string-width hermes-chat--busy-faces))
+  "Display columns of the widest busy face.")
+
 (defcustom hermes-chat-status-rule-linger 30
   "Seconds the last turn's duration remains on the composer rule."
   :type 'number
@@ -3906,6 +3957,40 @@ buffer synchronously: callers may be inside another transcript mutation."
      ((member label '("Connecting" "Loading" "Handing off")) (cons label 'shadow))
      (t '("Running" . hermes-chat-turn-running)))))
 
+(defun hermes-chat--busy-faces-displayable-p ()
+  "Return non-nil when this Emacs can draw every busy face."
+  (cl-every (lambda (char) (char-displayable-p char))
+            (mapconcat #'identity hermes-chat--busy-faces "")))
+
+(defun hermes-chat--busy-head (clock)
+  "Return the busy face and verb of the running turn, then CLOCK.
+The face is padded to the widest one and the verb to the longest one,
+so the rest of the rule keeps its column while they change."
+  (let* ((tick (floor (/ (- (float-time) hermes-chat--status-rule-start)
+                         hermes-chat--busy-period)))
+         (index (mod (+ tick (floor hermes-chat--status-rule-start))
+                     (length hermes-chat--busy-faces)))
+         (face (nth index hermes-chat--busy-faces))
+         (verb (nth index hermes-chat--busy-verbs))
+         (pad (- hermes-chat--busy-face-width (string-width face))))
+    (concat (propertize face 'face 'hermes-chat-turn-running)
+            (and (> pad 0)
+                 (propertize " " 'display `(space :width ,pad)))
+            (propertize (concat " " (format "%-14s" (concat verb "…"))
+                                " · ")
+                        'face 'hermes-chat-turn-running)
+            clock)))
+
+(defun hermes-chat--status-rule-head (word face clock)
+  "Return the head of a running turn's rule: WORD, FACE and CLOCK.
+A turn that simply runs shows what `hermes-chat-busy-indicator'
+selects; every other WORD keeps the dot."
+  (if (and (eq hermes-chat-busy-indicator 'kaomoji)
+           (equal word "Running")
+           (hermes-chat--busy-faces-displayable-p))
+      (hermes-chat--busy-head clock)
+    (concat (propertize (concat "● " word) 'face face) " " clock)))
+
 (defconst hermes-chat--status-rule-preview-limit 512
   "Characters of a tool summary considered for its one-line rule preview.")
 
@@ -4009,7 +4094,7 @@ FITS is a predicate on candidate text, or a column count."
                                        (- now hermes-chat--status-rule-start))
                                       'face 'shadow)))
         (hermes-chat--status-rule-fit
-         (concat (propertize (concat "● " word) 'face face) " " clock)
+         (hermes-chat--status-rule-head word face clock)
          (hermes-chat--status-rule-activity)
          (hermes-chat--status-rule-segments)
          (and (> count 0)
@@ -4037,13 +4122,24 @@ FITS is a predicate on candidate text, or a column count."
   (concat (propertize " " 'display '(space :width 2) 'face 'hermes-chat-separator)
           " " text " "))
 
-(defun hermes-chat--status-rule-line (text)
-  "Return the composer rule carrying TEXT, or the plain rule when TEXT is nil."
-  (if (not text)
+(defun hermes-chat--status-rule-line (text &optional title)
+  "Return the composer rule for TEXT, with TITLE at its right end.
+Without TEXT the rule is plain.  TITLE ends one column short of the
+window's edge; without it the rest of the line fills with the rule."
+  (if (and (not text) (not title))
       (hermes-chat--separator)
-    (concat (hermes-chat--status-rule-decorate text)
-            (propertize " " 'display '(space :align-to right)
-                        'face 'hermes-chat-separator))))
+    (concat (if text
+                (hermes-chat--status-rule-decorate text)
+              (propertize " " 'face 'hermes-chat-separator))
+            (if title
+                (concat (propertize
+                         " " 'display
+                         (list 'space :align-to
+                               (list '- 'right (1+ (string-width title))))
+                         'face 'hermes-chat-separator)
+                        title)
+              (propertize " " 'display '(space :align-to right)
+                          'face 'hermes-chat-separator)))))
 
 (defun hermes-chat--footer-window-budget (window)
   "Return the pixels one footer line may occupy in WINDOW.
@@ -4128,14 +4224,43 @@ FITS is a predicate on a line's text, or a column count."
                 'action #'hermes-chat--queue-line-button)
                "\n")))))
 
+(defun hermes-chat--status-rule-title-string ()
+  "Return this chat's session title for the rule, or nil.
+It is the concise form the dashboard chat card shows: the label
+without the canonical timestamp suffix."
+  (when-let* ((title hermes-chat--title))
+    (unless (string-blank-p title)
+      (propertize (hermes-chat--status-rule-one-line
+                   (hermes-session-title-chat-display title))
+                  'face 'hermes-chat-status-title))))
+
+(defun hermes-chat--status-rule-title (fits text)
+  "Return the session title cut to the room left of TEXT, or nil.
+The rule comes first, as before the title existed: the title takes
+what its line leaves beside TEXT at the right end, as FITS accepts
+it, cut at its end down to eight columns, and is left out when less
+remains."
+  (when-let* ((title (hermes-chat--status-rule-title-string))
+              (cut (hermes-chat--status-rule-truncate
+                    title
+                    (lambda (candidate)
+                      (funcall fits
+                               (hermes-chat--status-rule-line text candidate)))
+                    8)))
+    (propertize cut 'face 'hermes-chat-status-title)))
+
 (defun hermes-chat--footer-string ()
   "Return the footer: queued-message lines above the one-line status rule.
-Every footer line is fitted to the windows displaying this buffer."
-  (concat "\n" (hermes-chat--queue-lines (hermes-chat--footer-fits #'identity))
-          (hermes-chat--status-rule-line
-           (hermes-chat--status-rule-text
-            (hermes-chat--footer-fits #'hermes-chat--status-rule-decorate)))
-          "\n"))
+Every footer line is fitted to the windows displaying this buffer.
+The session title takes the rule's right end when room is left there."
+  (let* ((text (hermes-chat--status-rule-text
+                (hermes-chat--footer-fits
+                 #'hermes-chat--status-rule-decorate)))
+         (line-fits (hermes-chat--footer-fits #'identity))
+         (title (hermes-chat--status-rule-title line-fits text)))
+    (concat "\n" (hermes-chat--queue-lines line-fits)
+            (hermes-chat--status-rule-line text title)
+            "\n")))
 
 (defun hermes-chat--status-rule-repaint ()
   "Repaint the footer when its text changed, leaving the composer intact."
