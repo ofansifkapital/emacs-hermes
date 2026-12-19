@@ -917,6 +917,7 @@
      (should (equal (plist-get (plist-get entry :metadata) :preview)
                     "do you have x_search?")))
    (should (string-match-p "Background #1 done" (buffer-string)))
+   (should-not (string-match-p (string 9877) (buffer-string)))
    ;; The full answer is not inline; it opens in a dedicated buffer.
    (should-not (string-match-p "x_search is available" (buffer-string)))
    (hermes-test--should-have-face "View Result" 'link)

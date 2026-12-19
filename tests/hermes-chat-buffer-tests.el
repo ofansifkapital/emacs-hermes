@@ -1219,24 +1219,19 @@ Fill EXCHANGES settled exchanges first, then stream into a fresh reply."
    (insert "hello")
    (should (equal (hermes-chat-input-string) "hello"))))
 
-(ert-deftest hermes-chat-header-brand-is-optional-first-cell ()
-  "Branding inherits the header face and never displaces existing information."
+(ert-deftest hermes-chat-header-has-no-brand-cell ()
+  "The header is the same whether or not the frame can draw the staff glyph."
   (hermes-test-with-chat-buffer
     (setq hermes-chat--status-state '(:status error)
-          hermes-chat--runtime-flags '(:yolo t))
+          hermes-chat--model "gpt-5.5"
+          hermes-chat--runtime-flags '(:reasoning-effort "low" :yolo t))
     (dolist (width '(1 8 12 20 30 50 120 240))
-      (let ((plain (cl-letf (((symbol-function 'char-displayable-p) (lambda (_) nil)))
-                     (hermes-chat--header-line width))))
-        (cl-letf (((symbol-function 'char-displayable-p) (lambda (_) t)))
-          (let ((branded (hermes-chat--header-line width)))
-            (should (equal (substring-no-properties branded)
-                           (if (<= (+ (string-width plain) (string-width "⚕ | ")) width)
-                               (concat "⚕ | " (substring-no-properties plain))
-                             (substring-no-properties plain))))
-            (should (<= (string-width branded) width))
-            (when (string-prefix-p "⚕ | " branded)
-              (should-not (get-text-property 0 'face branded))
-              (should (eq (get-text-property 1 'face branded) 'shadow)))))))))
+      (let ((header (lambda (displayable)
+                      (cl-letf (((symbol-function 'char-displayable-p)
+                                 (lambda (_) displayable)))
+                        (substring-no-properties
+                         (hermes-chat--header-line width))))))
+        (should (equal (funcall header t) (funcall header nil)))))))
 
 (ert-deftest hermes-chat-header-thinking-does-not-repeat-reasoning ()
   "The rendered thinking header omits synonymous activity, not effort settings."
@@ -1250,7 +1245,7 @@ Fill EXCHANGES settled exchanges first, then stream into a fresh reply."
             (cells (mapcar #'string-trim (split-string header "|"))))
        (should-not (string-match-p (regexp-quote label) header))
        (should-not (member activity cells))
-       (should-not (member "medium" cells))))
+       (should (member "medium" cells))))
    ;; Meaningful distinct activity is not a duplicate of the state label.
    (hermes-chat--handle-transport-event
     "a1" '(:type thinking :content "Inspecting the failing test"))
@@ -1365,12 +1360,14 @@ Fill EXCHANGES settled exchanges first, then stream into a fresh reply."
                         (hermes-chat--entries)))))
 
 (ert-deftest hermes-chat-quiet-header-ready-settings ()
+  "The ready state and the fast tier stay out; the effort is the last cell."
   (hermes-test-with-chat-buffer
    (setq hermes-chat--status-state '(:status ready)
          hermes-chat--runtime-flags '(:reasoning-effort "high" :fast t :yolo t))
    (let ((text (hermes-chat--header-line 240)))
-     (should-not (string-match-p "Ready\\|Fast\\|high" text))
+     (should-not (string-match-p "Ready\\|fast" text))
      (should (string-match-p "YOLO" text))
+     (should (string-suffix-p " | high" (substring-no-properties text)))
      (should-not (string-prefix-p " | " text)))))
 
 (ert-deftest hermes-chat-thinking-event-updates-header-without-entry ()
@@ -1396,9 +1393,7 @@ Fill EXCHANGES settled exchanges first, then stream into a fresh reply."
             :model "claude-opus-4-8" :agent-name "planner"))
    (cl-letf (((symbol-function 'window-body-width) (lambda (&rest _) 200)))
      (let ((header (hermes-test--header-line-string)))
-       (should (string-prefix-p
-                (concat (and (char-displayable-p ?⚕) "⚕ | ") "→ emacs-hermes | ")
-                header))
+       (should (string-prefix-p "→ emacs-hermes | " header))
        (should-not (string-match-p "coder" header))
        (should-not (string-match-p "planner" header))
        (should (string-match-p "claude-opus-4-8" header))
@@ -1417,8 +1412,7 @@ Fill EXCHANGES settled exchanges first, then stream into a fresh reply."
              hermes-chat--working-directory "/tmp/project/"
              hermes-chat--profile "coder")
        (let ((header (hermes-test--header-line-string)))
-         (should (string-prefix-p
-                  (concat (and (char-displayable-p ?⚕) "⚕ | ") "→ project") header))
+         (should (string-prefix-p "→ project" header))
          (should-not (string-match-p "remote" header))
          (should-not (string-match-p "coder" header)))))))
 
@@ -1479,6 +1473,57 @@ Fill EXCHANGES settled exchanges first, then stream into a fresh reply."
                   "gpt-5.5"))
    (setq hermes-chat--model nil)
    (should-not (hermes-chat--header-model-segment))))
+
+(ert-deftest hermes-chat-header-effort-is-the-last-cell ()
+  "The reported reasoning effort is its own faced cell after the context."
+  (hermes-test-with-chat-buffer
+   ;; Keep the cwd on its naming root wherever the suite runs.
+   (setq hermes-chat--launch-project-root "/tmp/"
+         hermes-chat--working-directory "/tmp/")
+   (hermes-chat--run-turn-reducer
+    nil '(:type status :event "session.info" :status "ready"
+           :model "gpt-5.5" :reasoning-effort "low"
+           :context (:used 45000 :max 200000 :percent 22)))
+   (let ((header (hermes-chat--header-line 120)))
+     (should (string-suffix-p "gpt-5.5 | 45k/200k | low"
+                              (substring-no-properties header)))
+     (should (eq (get-text-property (string-match-p "low" header) 'face header)
+                 'hermes-chat-header-reasoning)))))
+
+(ert-deftest hermes-chat-header-effort-follows-the-reported-level ()
+  "A later session.info replaces the effort cell with the level it reports."
+  (hermes-test-with-chat-buffer
+   (setq hermes-chat--model "gpt-5.5")
+   (dolist (effort '("low" "high" "max"))
+     (hermes-chat--run-turn-reducer
+      nil (list :type 'status :event "session.info" :status "ready"
+                :model "gpt-5.5" :reasoning-effort effort))
+     (should (string-suffix-p (concat " | " effort)
+                              (substring-no-properties
+                               (hermes-chat--header-line 120)))))))
+
+(ert-deftest hermes-chat-header-effort-yields-when-narrow ()
+  "Without room for the effort cell, the header is the one without it."
+  (hermes-test-with-chat-buffer
+   (setq hermes-chat--launch-project-root "/tmp/"
+         hermes-chat--working-directory "/tmp/emacs-hermes/"
+         hermes-chat--model "gpt-5.5"
+         hermes-chat--context '(:used 45000 :max 200000 :percent 22))
+   (dolist (state '(:ready :error))
+     (setq hermes-chat--status-state (list :status state
+                                           :activity "Error: disk full"))
+     (dolist (width '(1 8 12 20 24 30 40 80 120))
+       (setq hermes-chat--runtime-flags nil)
+       (let ((plain (substring-no-properties
+                     (hermes-chat--header-line width))))
+         (setq hermes-chat--runtime-flags '(:reasoning-effort "low"))
+         (let ((effort (substring-no-properties
+                        (hermes-chat--header-line width))))
+           (should (<= (string-width effort) width))
+           (should (member effort (list plain (concat plain " | low"))))
+           ;; Appended exactly when the cell fits after the plain header.
+           (should (eq (<= (+ (string-width plain) 6) width)
+                       (not (string-equal effort plain))))))))))
 
 (ert-deftest hermes-chat-disconnect-header-is-warning ()
   "Public disconnect retains identity and never presents idle readiness."
@@ -1681,8 +1726,8 @@ Fill EXCHANGES settled exchanges first, then stream into a fresh reply."
          hermes-chat--status-state '(:status ready :activity "Ready"))
    (cl-letf (((symbol-function 'window-body-width) (lambda (&rest _) 200)))
      (should (equal (substring-no-properties (hermes-chat--header-line))
-                    (concat (and (char-displayable-p ?⚕) "⚕ | ")
-                            "→ emacs-hermes | YOLO | grok-4.5 | 25k/500k"))))))
+                    (concat "→ emacs-hermes | YOLO | grok-4.5"
+                            " | 25k/500k | medium"))))))
 
 (ert-deftest hermes-chat-header-segments-carry-semantic-faces ()
   "Directory, model, runtime flags, and context values use distinct faces."
@@ -1699,6 +1744,7 @@ Fill EXCHANGES settled exchanges first, then stream into a fresh reply."
      (let ((header (hermes-chat--header-line)))
        (dolist (case '(("emacs-hermes" . hermes-chat-header-directory)
                        ("grok-4.5" . hermes-chat-header-model)
+                       ("medium" . hermes-chat-header-reasoning)
                        ("YOLO" . hermes-chat-header-warning)
                        ("25k/500k" . hermes-chat-header-context)))
          (let ((position (string-match-p (regexp-quote (car case)) header)))

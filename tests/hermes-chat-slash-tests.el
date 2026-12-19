@@ -1474,7 +1474,7 @@ A gateway that sends no display still shows the rebuilt invocation."
                     (hermes-chat--entries)))
        (should (equal (plist-get hermes-chat--runtime-flags :reasoning-effort)
                       "ultra"))
-       (should-not (string-match-p "ultra" (hermes-test--header-line-string)))
+       (should (string-match-p "ultra" (hermes-test--header-line-string)))
        (should (string-match-p "ultra" (hermes-chat--session-details-text)))
        (should-not (string-match-p "high" (hermes-test--header-line-string)))))))
 

@@ -3022,6 +3022,13 @@ With LABEL, budget the complete action label, not only its value."
          (and (plist-get hermes-chat--runtime-flags :yolo)
               (propertize "YOLO" 'face 'hermes-chat-header-warning)))))
 
+(defun hermes-chat--header-effort-segment ()
+  "Return the chat header's reasoning-effort segment, or nil."
+  (when-let* ((effort (hermes-transport--non-empty-string
+                       (plist-get hermes-chat--runtime-flags
+                                  :reasoning-effort))))
+    (propertize effort 'face 'hermes-chat-header-reasoning)))
+
 (declare-function hermes-chat-context "hermes-context" ())
 
 (defun hermes-chat-context-at-mouse (event)
@@ -3689,16 +3696,11 @@ During redisplay Emacs selects the window whose header is being evaluated."
                 (hermes-chat--header-directory-segment)
                 (list (hermes-chat--header-model-segment)
                       (hermes-chat--header-context-segment)
-                      (and status (hermes-chat--header-detail label)))
+                      (and status (hermes-chat--header-detail label))
+                      (hermes-chat--header-effort-segment))
                 (let ((parts (delq nil (list (hermes-session-control-header (< width 90))
                                             (hermes-chat--work-label (< width 50))))))
-                  (when parts (string-join parts " · ")))))
-         (text (if (and (char-displayable-p ?⚕)
-                        (<= (+ (string-width text) (string-width "⚕ | ")) width))
-                   (if (string-empty-p text)
-                       "⚕"
-                     (concat "⚕" (propertize " | " 'face 'shadow) text))
-                 text)))
+                  (when parts (string-join parts " · "))))))
     (hermes-chat--fill-text-property
      (copy-sequence (string-replace "%" "%%" text))
      'help-echo (hermes-chat--session-details-text))))

@@ -666,15 +666,20 @@ session is not restarted, and the new owner polls with the new signature."
                      "mouse-1: show observed workers and processes"))
       (should (eq (lookup-key map [header-line mouse-1])
                   #'hermes-chat-work-at-mouse)))
+    ;; A model segment gives "the rest of the header" a position to check.
+    (setq hermes-chat--model "gpt-5.5")
     (let* ((header (hermes-chat--header-line 120))
            (start (string-search (hermes-test--work-text (hermes-chat--work-label nil))
-                                 header)))
+                                 header))
+           (other (string-search "gpt-5.5" header)))
       (should start)
       (should (keymapp (get-text-property start 'local-map header)))
       (should (string-prefix-p "mouse-1:" (get-text-property start 'help-echo header)))
       ;; The rest of the header still explains the session.
-      (should (string-prefix-p "Directory:" (get-text-property 0 'help-echo header)))
-      (should-not (get-text-property 0 'local-map header)))
+      (should other)
+      (should (string-prefix-p
+               "Directory:" (get-text-property other 'help-echo header)))
+      (should-not (get-text-property other 'local-map header)))
     (dolist (width '(1 8 12 20 30 40 50 80 120))
       (should (<= (string-width (hermes-chat--header-line width)) width)))))
 
