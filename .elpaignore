@@ -1,6 +1,4 @@
 tests
 AGENTS.md
 Makefile
-flake.nix
-flake.lock
 admin

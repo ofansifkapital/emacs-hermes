@@ -2,7 +2,6 @@
 /.emacs-test-cache/
 /result
 /result-*
-/.direnv/
 /.hermes/
 /.eca/
 /.test-results/

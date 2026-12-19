@@ -2,9 +2,7 @@
 
 ;;; Commentary:
 
-;; Exercise the real popup library, including its load-time macros.  The
-;; minimum-keymap-popup Nix check runs this suite with the release dependency,
-;; separately from the development pin, and requires exact version equality.
+;; Exercise the real popup library, including its load-time macros.
 
 ;;; Code:
 
