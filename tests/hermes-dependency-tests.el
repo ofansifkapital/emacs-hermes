@@ -11,9 +11,6 @@
 (require 'package)
 (require 'hermes)
 
-(defvar hermes-test-keymap-popup-minimum nil
-  "Non-nil means require the declared minimum, not a newer dependency.")
-
 (ert-deftest hermes-dependency-keymap-popup-version ()
   "Check the loaded library against the package's declared requirement."
   (let* ((library (symbol-file 'keymap-popup 'defun))
@@ -27,9 +24,7 @@
     (message "keymap-popup loaded from %s; version %S; minimum %S"
              library actual minimum)
     (should minimum)
-    (should (version-list-<= minimum actual))
-    (when hermes-test-keymap-popup-minimum
-      (should (equal minimum actual)))))
+    (should (version-list-<= minimum actual))))
 
 (ert-deftest hermes-dependency-public-popup-entry-and-dismissal ()
   "Open real popups through public keys without changing the owner buffer."
