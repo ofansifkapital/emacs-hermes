@@ -1120,13 +1120,14 @@
                (lambda (&rest _) 'fake-client))
               ((symbol-function 'hermes-dashboard-transport-release)
                (lambda (client &rest _) (setq stopped client)))
-              ((symbol-function 'hermes-dashboard-transport-session-list)
-               (lambda (client &rest args)
+              ((symbol-function 'hermes-sessions--rest)
+               (lambda (client &rest _)
                  (setq listed client)
-                 (funcall (plist-get args :resolve)
-                          '((sessions
-                             . (((id . "s1") (title . "First") (message_count . 3))
-                                ((id . "s2") (title . "Second") (message_count . 0)))))))))
+                 (hermes--promise-resolved
+                  '((total . 2)
+                    (sessions
+                     . (((id . "s1") (title . "First") (message_count . 3))
+                        ((id . "s2") (title . "Second") (message_count . 0)))))))))
       (unwind-protect
           (progn
             (hermes-list-sessions)
@@ -1238,14 +1239,14 @@
         offsets)
     (cl-letf (((symbol-function 'hermes-browser--with-client)
                (lambda (fn) (funcall fn 'fixture #'ignore)))
-              ((symbol-function 'read-string) (lambda (&rest _) "work"))
               ((symbol-function 'hermes-sessions--rest)
                (lambda (_client _method _path &optional _body query)
                  (push (alist-get 'offset query) offsets)
                  (hermes--promise-resolved (pop responses)))))
       (with-temp-buffer
         (hermes-sessions-mode)
-        (call-interactively (key-binding (kbd "l")))
+        (setq hermes-sessions--catalogue-profile "work")
+        (hermes-sessions--revert)
         (goto-char (point-min))
         (search-forward "old")
         (beginning-of-line)
@@ -1263,6 +1264,135 @@
         (should-not tabulated-list-entries)
         (should (equal (nreverse offsets) '(0 100 0 0)))))))
 
+(defmacro hermes-sessions-test--with-stored (windows &rest body)
+  "Run BODY in a stored sessions browser answered by WINDOWS.
+WINDOWS is a list of `hermes-sessions-test--window' answers, one per
+request in order.  BODY reads the request queries, newest first, from
+`queries'."
+  (declare (indent 1))
+  `(with-temp-buffer
+     (hermes-sessions-mode)
+     (let ((responses ,windows) (queries nil))
+       (cl-letf (((symbol-function 'hermes-browser--with-client)
+                  (lambda (fn) (funcall fn 'fixture #'ignore)))
+                 ((symbol-function 'hermes-sessions--rest)
+                  (lambda (_client _method _path &optional _body query)
+                    (push query queries)
+                    (hermes--promise-resolved
+                     (or (pop responses) (error "No stored window left"))))))
+         ,@body))))
+
+(defun hermes-sessions-test--stored-row (id &rest fields)
+  "Return a stored session alist for ID in the default profile, then FIELDS."
+  (append `((id . ,id) (profile . "default")) fields))
+
+(defun hermes-sessions-test--window (rows &optional total)
+  "Return a stored window answer of ROWS, with a total of TOTAL."
+  `((total . ,(or total (length rows))) (sessions . ,rows)))
+
+(defun hermes-sessions-test--shown-ids ()
+  "Return the ids of the rows shown, top to bottom."
+  (mapcar (lambda (entry) (cdr (car entry))) tabulated-list-entries))
+
+(ert-deftest hermes-sessions-catalogue-keeps-the-servers-order ()
+  "The default view lists the stored sessions in the server's order."
+  (hermes-sessions-test--with-stored
+      (list (hermes-sessions-test--window
+             (mapcar #'hermes-sessions-test--stored-row '("new" "mid" "old"))))
+    (hermes-sessions--revert)
+    (should (equal (hermes-sessions-test--shown-ids) '("new" "mid" "old")))))
+
+(ert-deftest hermes-sessions-catalogue-appends-the-next-window-below ()
+  "Next window appends the next stored page below the rows already shown."
+  ;; A next window is requested only while the next offset is below the
+  ;; server's total, hence totals above one page of 100.
+  (hermes-sessions-test--with-stored
+      (list (hermes-sessions-test--window
+             (mapcar #'hermes-sessions-test--stored-row '("a" "b")) 200)
+            (hermes-sessions-test--window
+             (mapcar #'hermes-sessions-test--stored-row '("c" "d")) 200))
+    (hermes-sessions--revert)
+    (hermes-sessions-next-page)
+    (should (equal (hermes-sessions-test--shown-ids) '("a" "b" "c" "d")))
+    (should (= (length queries) 2))
+    (should (equal (alist-get 'offset (car queries)) 100))))
+
+(ert-deftest hermes-sessions-catalogue-shows-pinned-rows-first ()
+  "Pinned rows back-filled at a window's end are shown at its top."
+  (hermes-sessions-test--with-stored
+      (list (hermes-sessions-test--window
+             (list (hermes-sessions-test--stored-row "a")
+                   (hermes-sessions-test--stored-row "b")
+                   (hermes-sessions-test--stored-row "pin" '(pinned . t)))))
+    (hermes-sessions--revert)
+    (should (equal (hermes-sessions-test--shown-ids) '("pin" "a" "b")))))
+
+(ert-deftest hermes-sessions-catalogue-keeps-one-copy-of-a-repeated-row ()
+  "A row a later window repeats keeps its place and takes the newer data."
+  (hermes-sessions-test--with-stored
+      (list (hermes-sessions-test--window
+             (list (hermes-sessions-test--stored-row
+                    "pin" '(pinned . t) '(title . "One"))
+                   (hermes-sessions-test--stored-row "a")) 200)
+            (hermes-sessions-test--window
+             (list (hermes-sessions-test--stored-row "b")
+                   (hermes-sessions-test--stored-row
+                    "pin" '(pinned . t) '(title . "Renamed"))) 200))
+    (hermes-sessions--revert)
+    (hermes-sessions-next-page)
+    (should (equal (hermes-sessions-test--shown-ids) '("pin" "a" "b")))
+    (should (equal (hermes-transport--get
+                    (gethash '("default" . "pin") hermes-sessions--session-map)
+                    'title)
+                   "Renamed"))))
+
+(ert-deftest hermes-sessions-catalogue-asks-for-no-cron-rows ()
+  "The default stored request leaves cron runs out and names no profile."
+  (hermes-sessions-test--with-stored
+      (list (hermes-sessions-test--window nil 0))
+    (hermes-sessions--revert)
+    (should (= (length queries) 1))
+    (let ((query (car queries)))
+      (should (equal (alist-get 'exclude_sources query) "cron"))
+      (should (equal (alist-get 'limit query) 100))
+      (should (equal (alist-get 'offset query) 0))
+      (should (equal (alist-get 'archived query) "exclude"))
+      (should-not (assoc 'profile query)))))
+
+(ert-deftest hermes-sessions-list-live-toggles-the-running-sessions ()
+  "Key l swaps the stored sessions for the running ones and back."
+  (let ((lists 0))
+    (hermes-sessions-test--with-stored
+        (list (hermes-sessions-test--window nil 0))
+      (cl-letf (((symbol-function 'hermes-dashboard-transport-session-list)
+                 (lambda (_client &rest args)
+                   (cl-incf lists)
+                   (funcall (plist-get args :resolve) '((sessions . nil))))))
+        (hermes-sessions--revert)
+        (call-interactively #'hermes-sessions-list-live)
+        (should hermes-sessions--live-p)
+        (should-not (hermes-sessions--stored-p))
+        (should (= lists 1))
+        (call-interactively #'hermes-sessions-list-live)
+        (should-not hermes-sessions--live-p)
+        (should (hermes-sessions--stored-p))
+        (should (= (length queries) 2))))))
+
+(ert-deftest hermes-sessions-next-page-outside-the-stored-view-is-plain ()
+  "Next window refuses outside the stored view and pages inside it."
+  (hermes-sessions-test--with-stored
+      (list (hermes-sessions-test--window
+             (list (hermes-sessions-test--stored-row "a")) 200)
+            (hermes-sessions-test--window
+             (list (hermes-sessions-test--stored-row "b")) 200))
+    (setq hermes-sessions--live-p t)
+    (should-error (hermes-sessions-next-page) :type 'user-error)
+    (should-not queries)
+    (setq hermes-sessions--live-p nil)
+    (hermes-sessions--revert)
+    (hermes-sessions-next-page)
+    (should (= (length queries) 2))
+    (should (equal (alist-get 'offset (car queries)) 100))))
 
 (ert-deftest hermes-sessions-export-rejects-inconsistent-page-evidence ()
   "Do not export repeated windows or changed resolved session identities."

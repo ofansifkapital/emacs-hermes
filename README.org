@@ -560,7 +560,9 @@ If the pin is unknown, the first press reads it without changing it.  The
 same action is available in session details; =M-x hermes-sessions-pin= and
 =M-x hermes-sessions-unpin= set it explicitly.  Emacs reads the stored
 session back after each change.  A failed read leaves the pin unknown.
-Use =l= for a profile's stored catalogue and =>= to load its next window.
+The browser opens on the profile's stored sessions, newest start first and
+without cron runs; =>= loads its next window.  =l= lists the sessions the
+gateway holds open now; =P= lists every profile's sessions.
 
 =M-x hermes-list-projects= opens the backend's named, multi-folder
 workspaces in that dashboard's launch profile, also available from the dashboard
