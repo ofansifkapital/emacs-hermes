@@ -573,7 +573,7 @@ through `hermes-chat--dashboard-switch-model."
 (ert-deftest hermes-chat-dashboard-set-model-sends-a-fenced-mutation ()
   "An attached session's switch is a mutation fenced by a fresh snapshot."
   (let (rest-call mutation)
-    (cl-letf (              ((symbol-function 'hermes-dashboard-transport-model-options)
+    (cl-letf (((symbol-function 'hermes-dashboard-transport-model-options)
                (lambda (_client &rest args)
                  (funcall (plist-get args :resolve)
                           '((model . "old-model")
@@ -619,7 +619,7 @@ through `hermes-chat--dashboard-switch-model."
 (ert-deftest hermes-chat-dashboard-set-model-resends-the-confirmation-token ()
   "An accepted guarded target is re-sent with its token behind the same fence."
   (let (rest-call mutations)
-    (cl-letf (              ((symbol-function 'hermes-dashboard-transport-model-options)
+    (cl-letf (((symbol-function 'hermes-dashboard-transport-model-options)
                (lambda (_client &rest args)
                  (funcall (plist-get args :resolve)
                           '((model . "old-model")
@@ -674,7 +674,7 @@ through `hermes-chat--dashboard-switch-model."
 (ert-deftest hermes-chat-dashboard-set-model-keeps-config-set-without-a-snapshot-route ()
   "A backend without the snapshot route gets the older `config.set' frame."
   (let (rest-call legacy)
-    (cl-letf (              ((symbol-function 'hermes-dashboard-transport-model-options)
+    (cl-letf (((symbol-function 'hermes-dashboard-transport-model-options)
                (lambda (_client &rest args)
                  (funcall (plist-get args :resolve)
                           '((model . "old-model")
@@ -713,7 +713,7 @@ through `hermes-chat--dashboard-switch-model."
 (ert-deftest hermes-chat-dashboard-set-model-keeps-config-set-on-an-unknown-method ()
   "A backend without `session.mutate' gets the older `config.set' frame."
   (let (rest-call (attempts 0) legacy)
-    (cl-letf (              ((symbol-function 'hermes-dashboard-transport-model-options)
+    (cl-letf (((symbol-function 'hermes-dashboard-transport-model-options)
                (lambda (_client &rest args)
                  (funcall (plist-get args :resolve)
                           '((model . "old-model")
@@ -756,7 +756,7 @@ through `hermes-chat--dashboard-switch-model."
 (ert-deftest hermes-chat-dashboard-set-model-renders-a-mutation-refusal ()
   "A refused mutation is rendered, and no `config.set' frame follows it."
   (let (rest-call (config-sets 0))
-    (cl-letf (              ((symbol-function 'hermes-dashboard-transport-model-options)
+    (cl-letf (((symbol-function 'hermes-dashboard-transport-model-options)
                (lambda (_client &rest args)
                  (funcall (plist-get args :resolve)
                           '((model . "old-model")

@@ -23,10 +23,11 @@
 ;;; Commentary:
 
 ;; Model/provider selection for `hermes-chat': the `model.options'
-;; completion candidates, the `config.set' model switch with its
-;; expensive-model confirmation loop, and API-key provider connect.  Part
-;; of the one logical chat module (see the require note in
-;; `hermes-chat.el'); it preserves the existing `hermes-chat--*' symbols.
+;; completion candidates, the model switch (`session.mutate' on Hermes
+;; 1.0.x, `config.set' on older backends) with its expensive-model
+;; confirmation loop, and API-key provider connect.  Part of the one
+;; logical chat module (see the require note in `hermes-chat.el'); it
+;; preserves the existing `hermes-chat--*' symbols.
 
 ;;; Code:
 
