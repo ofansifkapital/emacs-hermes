@@ -1856,6 +1856,23 @@ indicator is on, and not at all when it is off."
      (should-not (hermes-dashboard-transport-client-session-id client))
      (should-not (hermes-dashboard-transport-client-stored-session-id client)))))
 
+(ert-deftest hermes-chat-dashboard-record-session-takes-resume-generation ()
+  "A resumed running turn's generation in the result seeds the buffer's copy."
+  (let ((client (hermes-test--dashboard-client)))
+    (hermes-test-with-chat-buffer
+     (setq hermes-chat--execution-generation 3)
+     (hermes-chat--dashboard-record-session
+      client '((session_id . "sid-run") (running . t) (execution_generation . 9)))
+     (should (= hermes-chat--execution-generation 9))
+     ;; An idle session's number, or a backend that sends none, clears the copy:
+     ;; it belongs to a turn that is not running.
+     (hermes-chat--dashboard-record-session
+      client '((session_id . "sid-run") (execution_generation . 9)))
+     (should-not hermes-chat--execution-generation)
+     (hermes-chat--dashboard-record-session
+      client '((session_id . "sid-run") (running . t) (execution_generation . "9")))
+     (should-not hermes-chat--execution-generation))))
+
 (ert-deftest hermes-chat-dashboard-record-session-binds-subscriber-token ()
   "Recording a session binds the buffer's subscriber token to its session id."
   :tags '(shared-socket-isolation)

@@ -1000,7 +1000,7 @@ chat.  Hidden buffers wait until displayed; changing mode removes the hook."
   "Oldest-first occurrences of direct steer text awaiting acknowledgement.")
 
 (defvar-local hermes-chat--execution-generation nil
-  "Running turn's execution generation as last seen on a live event, or nil.")
+  "Running turn's execution generation from an event or a resume result.")
 
 (defvar-local hermes-chat--retained-clarify-owners nil
   "Oldest-first immutable owners of accepted clarification responses.")
