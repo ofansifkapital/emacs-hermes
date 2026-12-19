@@ -116,7 +116,35 @@
   (should (eq (keymap-lookup hermes-sessions-mode-map "s")
               #'hermes-sessions-search))
   (should (eq (keymap-lookup hermes-sessions-mode-map "w")
-              #'hermes-sessions-export)))
+              #'hermes-sessions-export))
+  (should (eq (keymap-lookup hermes-sessions-mode-map "y")
+              #'hermes-sessions-copy-id)))
+
+(ert-deftest hermes-sessions-copy-id-copies-the-row-id ()
+  "Key y copies the id of the row at point to the kill ring."
+  (let ((kill-ring nil))
+    (hermes-sessions-test--with-stored
+        (list (hermes-sessions-test--window
+               (list (hermes-sessions-test--stored-row "local-abc"
+                                     '(title . "Copy me")))))
+      (hermes-sessions--revert)
+      (goto-char (point-min))
+      (search-forward "Copy me")
+      (beginning-of-line)
+      (call-interactively #'hermes-sessions-copy-id)
+      (should (equal (car kill-ring) "local-abc"))
+      (should (= (length kill-ring) 1)))))
+
+(ert-deftest hermes-sessions-copy-id-refuses-off-a-row ()
+  "Off any row the command signals a user-error and copies nothing."
+  (let ((kill-ring nil))
+    (hermes-sessions-test--with-stored
+        (list (hermes-sessions-test--window nil 0))
+      (hermes-sessions--revert)
+      (goto-char (point-max))
+      (should-error (call-interactively #'hermes-sessions-copy-id)
+                    :type 'user-error)
+      (should-not kill-ring))))
 
 (ert-deftest hermes-sessions-fetches-search-and-all-profile-rest-routes ()
   "Search and aggregate modes use their documented dashboard REST routes."

@@ -173,6 +173,8 @@ Set by `hermes-dashboard--check-auth' to surface a provider-onboarding card.")
        :inapt-if (lambda () (hermes-dashboard--chat-unavailable-p
                             #'hermes-chat--active-turn-p)))
   "d" ("Disconnect" hermes-dashboard-disconnect
+       :inapt-if #'hermes-dashboard--chat-unavailable-p)
+  "y" ("Copy session id" hermes-dashboard-copy-session-id
        :inapt-if #'hermes-dashboard--chat-unavailable-p))
 
 (put 'hermes-dash-chat-map-popup 'command-modes '(hermes-dashboard-mode))
@@ -491,7 +493,7 @@ Set by `hermes-dashboard--check-auth' to surface a provider-onboarding card.")
     (dolist (detail (hermes-dashboard--format-chat-detail node))
       (insert "    " detail "\n"))
     (insert (propertize (concat "    RET open   i interrupt   a respond"
-                                "   k kill\n")
+                                "   k kill   y copy id\n")
                         'face 'hermes-dashboard-muted))
     (hermes-dashboard--add-card-properties
      start node (string-join
@@ -875,6 +877,19 @@ client and session, and the durable session stays resumable."
       (set-buffer-modified-p nil))
     (kill-buffer buffer)
     (message "Killed %s" name)))
+
+(defun hermes-dashboard-copy-session-id ()
+  "Copy the session id of the chat card at point to the kill ring."
+  (interactive nil hermes-dashboard-mode)
+  (let* ((node (hermes-dashboard--node-at-point))
+         (data (and node (ewoc-data node)))
+         (id (and (eq (plist-get data :kind) 'chat)
+                  (hermes-dashboard--nonempty-string
+                   (plist-get data :session-id)))))
+    (unless id
+      (user-error "No Hermes chat session on this card"))
+    (kill-new id)
+    (message "Hermes: copied session id %s" id)))
 
 (defun hermes-dashboard-refresh-visible ()
   "Refresh the visible Hermes dashboard buffer, when it exists."
