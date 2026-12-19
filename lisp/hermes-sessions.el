@@ -381,6 +381,7 @@ client just for the listing."
          hermes-sessions-delete "Delete"
          hermes-sessions-archive "Archive"
          hermes-sessions-unarchive "Unarchive"
+         hermes-sessions-copy-id "Copy id"
          :group "Stored"
          hermes-sessions-list-live "Running now (again for stored)"
          hermes-sessions-next-page "Next window"
@@ -414,7 +415,8 @@ client just for the listing."
          "A" #'hermes-sessions-toggle-archived
          "s" #'hermes-sessions-search
          "P" #'hermes-sessions-list-all-profiles
-         "w" #'hermes-sessions-export))
+         "w" #'hermes-sessions-export
+         "y" #'hermes-sessions-copy-id))
 
 (defvar-keymap hermes-session-detail-mode-map
   :doc "Keymap for `hermes-session-detail-mode'."
@@ -431,6 +433,7 @@ client just for the listing."
   "a" #'hermes-sessions-archive
   "u" #'hermes-sessions-unarchive
   "w" #'hermes-sessions-export
+  "y" #'hermes-sessions-copy-id
   "h" #'describe-mode)
 
 (keymap-popup-annotate hermes-session-detail-mode-map
@@ -443,6 +446,7 @@ client just for the listing."
   hermes-sessions-delete "Delete"
   hermes-sessions-archive "Archive"
   hermes-sessions-unarchive "Unarchive"
+  hermes-sessions-copy-id "Copy id"
   :group "Keep"
   hermes-sessions-toggle-pin #'hermes-sessions--pin-label
   :group "View"
@@ -740,6 +744,13 @@ Never retry a mutation after an uncertain outcome."
        (when (hermes-browser--request-current-mode-p origin generation mode)
          (hermes-sessions--write-export
           session (hermes-transport--get result 'messages) file))))))
+
+(defun hermes-sessions-copy-id ()
+  "Copy the id of the session at point to the kill ring."
+  (interactive nil hermes-sessions-mode hermes-session-detail-mode)
+  (let ((id (hermes-sessions--id (hermes-sessions--selected-session))))
+    (kill-new id)
+    (message "Hermes: copied session id %s" id)))
 
 (defun hermes-sessions--tool-name (message)
   "Return MESSAGE's tool name, or nil."

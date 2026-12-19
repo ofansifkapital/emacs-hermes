@@ -204,6 +204,8 @@
               #'hermes-dashboard-kill-chat))
   (should (eq (keymap-lookup hermes-dashboard-mode-map "RET") #'hermes-dashboard-open))
   (should (eq (keymap-lookup hermes-dashboard-mode-map "i") #'hermes-dashboard-interrupt))
+  (should (eq (keymap-lookup hermes-dashboard-mode-map "y")
+              #'hermes-dashboard-copy-session-id))
   (should (eq (keymap-lookup hermes-dashboard-mode-map "s")
               #'hermes-list-sessions))
   (should-not (keymap-lookup hermes-dashboard-mode-map "S"))
@@ -424,6 +426,30 @@
           (should-not (string-match-p (regexp-quote chat-name)
                                       (buffer-string)))))))))
 
+(ert-deftest hermes-dashboard-copy-session-id-copies-the-card-id ()
+  "Key y copies the session id shown on the chat card at point."
+  (let (chat-name)
+    (hermes-test-with-chat-buffer
+     (setq chat-name (buffer-name)
+           hermes-chat--session-id "local-card-id")
+     (let ((kill-ring nil))
+       (save-window-excursion
+         (hermes-test-with-dashboard-buffer
+          (switch-to-buffer (current-buffer))
+          (goto-char (point-min))
+          (search-forward chat-name)
+          (execute-kbd-macro (kbd "y"))
+          (should (equal (car kill-ring) "local-card-id"))))))))
+
+(ert-deftest hermes-dashboard-copy-session-id-refuses-off-a-card ()
+  "Off a chat card the command signals a user-error and copies nothing."
+  (let ((kill-ring nil))
+    (hermes-test-with-dashboard-buffer
+     (goto-char (point-min))
+     (search-forward "Chat")
+     (should-error (hermes-dashboard-copy-session-id) :type 'user-error)
+     (should-not kill-ring))))
+
 (ert-deftest hermes-dashboard-kill-chat-hints-the-key-on-the-card ()
   "The card itself names `k' next to the other selected-chat keys."
   (let (chat-name)
@@ -432,12 +458,12 @@
      (hermes-test-with-dashboard-buffer
       (let ((case-fold-search nil))
         (should (string-match-p
-                 "RET open +i interrupt +a respond +k kill"
+                 "RET open +i interrupt +a respond +k kill +y copy id"
                  (buffer-string)))
         (goto-char (point-min))
         (search-forward chat-name)
         (should (string-match-p
-                 "RET open +i interrupt +a respond +k kill"
+                 "RET open +i interrupt +a respond +k kill +y copy id"
                  (buffer-substring (line-beginning-position)
                                    (progn (forward-line 3)
                                           (line-end-position))))))))))
