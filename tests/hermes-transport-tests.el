@@ -787,8 +787,8 @@
       (should (equal (plist-get event :content)
                      "Self-improvement review: profile updated")))))
 
-(ert-deftest hermes-dashboard-rpc-session-requests-identify-emacs-source ()
-  "Session create and resume requests identify the Emacs client surface."
+(ert-deftest hermes-dashboard-rpc-session-requests-identify-source ()
+  "Session create identifies as the gateway's `tui' surface, resume as `emacs'."
   (let (requests)
     (cl-letf (((symbol-function 'hermes-dashboard-transport-request)
                (lambda (_client method params &rest _)
@@ -797,7 +797,7 @@
       (hermes-dashboard-transport-session-resume 'client "stored"))
     (should
      (equal (nreverse requests)
-            '(("session.create" (source . "emacs"))
+            '(("session.create" (source . "tui"))
               ("session.resume" (session_id . "stored")
                (source . "emacs")))))))
 
@@ -846,8 +846,8 @@
     (should
      (equal request
             '("session.create" (model . "grok-4.6")
-              (provider . "xai-oauth") (reasoning_effort . "high")
-              (fast . t) (source . "emacs"))))))
+              (provider . "xai-oauth") (reasoning . "high")
+              (service_tier . "priority") (source . "tui"))))))
 
 (ert-deftest hermes-dashboard-rpc-session-cwd-set-sends-session-and-directory ()
   "Changing a session directory sends its live session id and cwd."
@@ -878,7 +878,7 @@
         (should (equal (hermes-transport--get request 'method) "session.create"))
         (should (equal (hermes-transport--get params 'cwd) "/selected"))
         (should (equal (hermes-transport--get params 'profile) "default"))
-        (should (equal (hermes-transport--get params 'source) "emacs"))
+        (should (equal (hermes-transport--get params 'source) "tui"))
         (should-not (hermes-transport--field-present-p params 'cwd_explicit))))))
 
 (ert-deftest hermes-dashboard-rpc-session-compress-sends-session-and-focus ()
