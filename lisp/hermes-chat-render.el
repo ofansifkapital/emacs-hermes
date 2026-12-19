@@ -290,7 +290,7 @@ ENTRY's metadata supplies the task `:number' and prompt `:preview'; its
          (number (or (plist-get meta :number) 0))
          (preview (or (plist-get meta :preview) ""))
          (content (or (plist-get entry :content) "")))
-    (insert (propertize (format "⚕ Background #%d done" number)
+    (insert (propertize (format "Background #%d done" number)
                         'face 'hermes-chat-background))
     (unless (string-empty-p preview)
       (insert (propertize (format "  %s" preview) 'face 'shadow)))
