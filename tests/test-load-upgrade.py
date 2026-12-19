@@ -191,7 +191,7 @@ def main():
                      f"upgrade-candidate {json.dumps(str(root))})")
             fixture("setup.el", SETUP)
             evaluate("(setq upgrade-history (copy-tree load-history))")
-            result = run(["make", "--no-print-directory", "load", "HERMES_ENV_WRAPPED=1",
+            result = run(["make", "--no-print-directory", "load",
                           "EMACSCLIENT=" + shlex.join(client),
                           "EMACS_CMD=" + shlex.join(emacs)])
             if result.returncode == 0 or "Hermes event-tail layout changed" not in result.stderr:

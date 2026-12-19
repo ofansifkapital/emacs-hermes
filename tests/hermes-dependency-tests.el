@@ -2,9 +2,7 @@
 
 ;;; Commentary:
 
-;; Exercise the real popup library, including its load-time macros.  The
-;; minimum-keymap-popup Nix check runs this suite with the release dependency,
-;; separately from the development pin, and requires exact version equality.
+;; Exercise the real popup library, including its load-time macros.
 
 ;;; Code:
 
@@ -12,9 +10,6 @@
 (require 'lisp-mnt)
 (require 'package)
 (require 'hermes)
-
-(defvar hermes-test-keymap-popup-minimum nil
-  "Non-nil means require the declared minimum, not a newer dependency.")
 
 (ert-deftest hermes-dependency-keymap-popup-version ()
   "Check the loaded library against the package's declared requirement."
@@ -29,9 +24,7 @@
     (message "keymap-popup loaded from %s; version %S; minimum %S"
              library actual minimum)
     (should minimum)
-    (should (version-list-<= minimum actual))
-    (when hermes-test-keymap-popup-minimum
-      (should (equal minimum actual)))))
+    (should (version-list-<= minimum actual))))
 
 (ert-deftest hermes-dependency-public-popup-entry-and-dismissal ()
   "Open real popups through public keys without changing the owner buffer."

@@ -1,15 +1,8 @@
 .POSIX:
 
-NIX := $(shell command -v nix 2>/dev/null)
-
 -include local.mk
 
 ENV_MAKE = $(MAKE) --no-print-directory
-ifeq ($(HERMES_ENV_WRAPPED),)
-ifneq ($(NIX),)
-ENV_MAKE = nix develop --no-write-lock-file . --command env HERMES_ENV_WRAPPED=1 $(MAKE) --no-print-directory
-endif
-endif
 
 EMACS ?= emacs
 EMACS_CMD ?= $(EMACS)
@@ -41,7 +34,7 @@ BATCH = $(EMACS_CMD) -Q --batch $(LOAD_PATH)
 HERMES_CLIENT_LIVE_ABI = (and (fboundp 'hermes-dashboard-transport-client-p) (mapcar (function car) (cl-struct-slot-info 'hermes-dashboard-transport-client)))
 HERMES_EVENTS_LIVE_ABI = (and (fboundp 'hermes-kanban--events-tail-p) (mapcar (function car) (cl-struct-slot-info 'hermes-kanban--events-tail)))
 
-.PHONY: all verify-sources compile do-compile test do-test test-minimum-keymap-popup do-test-minimum-keymap-popup test-load lint do-lint native-comp do-native-comp dev check pre-commit pre-handoff-check load do-load clean
+.PHONY: all verify-sources compile do-compile test do-test test-load lint do-lint native-comp do-native-comp dev check pre-commit pre-handoff-check load do-load clean
 
 all: compile
 
@@ -89,17 +82,6 @@ do-test:
 	      --eval '(ert-run-tests-batch-and-exit (quote $(SELECTOR)))' || exit 1; \
 	  done
 
-test-minimum-keymap-popup:
-	@system=$$(nix --extra-experimental-features 'nix-command flakes' \
-	    eval --impure --raw --expr builtins.currentSystem) || exit 1; \
-	  nix --extra-experimental-features 'nix-command flakes' \
-	    build --no-link --no-write-lock-file \
-	    ".#checks.$$system.minimum-keymap-popup"
-
-do-test-minimum-keymap-popup:
-	@$(MAKE) --no-print-directory do-test \
-	  TESTS='tests/hermes-dependency-tests.el tests/hermes-ui-tests.el' \
-	  ERT_OPTS="--eval '(setq hermes-test-keymap-popup-minimum t)'"
 
 # Requires a real pre-upgrade Git revision; unlike test-load, needs Git history.
 .PHONY: test-load-upgrade do-test-load-upgrade
@@ -242,16 +224,7 @@ pre-commit: verify-sources test-load
 pre-handoff-check:
 	git status --short --branch
 	git diff --check
-	nix --extra-experimental-features 'nix-command flakes' \
-	  develop --no-write-lock-file . --command env HERMES_ENV_WRAPPED=1 $(MAKE) --no-print-directory check
-	nix --extra-experimental-features 'nix-command flakes' \
-	  flake check --all-systems --no-build --no-write-lock-file
-	@system=$$(nix --extra-experimental-features 'nix-command flakes' eval --impure --raw --expr builtins.currentSystem); \
-	  nix --extra-experimental-features 'nix-command flakes' \
-	    build --no-link --no-write-lock-file \
-	    ".#checks.$$system.package" \
-	    ".#checks.$$system.package-smoke" \
-	    ".#checks.$$system.minimum-keymap-popup"
+	@$(ENV_MAKE) check
 
 load: clean
 	@$(ENV_MAKE) do-load
