@@ -566,6 +566,36 @@ in REFUSED-SOURCES, and resolves any other frame.  Frames are collected in
     (should (= 0 (hash-table-count
                   (hermes-dashboard-transport-client-pending client))))))
 
+(ert-deftest hermes-dashboard-transport-session-mutate-frame ()
+  "The mutation wrapper sends its fence and omits an absent generation."
+  (let* ((client (make-hermes-dashboard-transport-client))
+         (hermes-dashboard-transport-request-timeout nil)
+         (sent nil)
+         (hermes-dashboard-transport-websocket-send-function
+          (lambda (_ws text) (push text sent))))
+    (hermes-dashboard-transport-session-mutate
+     client "model" '((model . "m"))
+     :session-id "sid" :request-id "r1"
+     :expected-revision 2 :expected-generation 1)
+    (hermes-dashboard-transport-session-mutate
+     client "model" '((model . "m"))
+     :session-id "sid" :request-id "r1" :expected-revision 2)
+    (should (= 2 (length sent)))
+    (let ((first (hermes-transport-json-parse (cadr sent)))
+          (second (hermes-transport-json-parse (car sent))))
+      (should (equal (alist-get 'method first) "session.mutate"))
+      (let ((params (alist-get 'params first)))
+        (should (equal (alist-get 'session_id params) "sid"))
+        (should (equal (alist-get 'operation params) "model"))
+        (should (equal (alist-get 'payload params) '((model . "m"))))
+        (should (equal (alist-get 'request_id params) "r1"))
+        (should (equal (alist-get 'expected_revision params) 2))
+        (should (equal (alist-get 'expected_generation params) 1)))
+      (should-not (assq 'expected_generation (alist-get 'params second)))
+      (should (equal (alist-get 'expected_revision
+                                (alist-get 'params second))
+                     2)))))
+
 (ert-deftest hermes-dashboard-w0-handled-errors-and-raw-required ()
   "Wire errors stay message-only; decoded inventory frames reject locally."
   (dolist (failure '(-32601 4001 5010 -32603 decoded parse))

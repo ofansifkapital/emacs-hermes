@@ -23,15 +23,17 @@
 ;;; Commentary:
 
 ;; Model/provider selection for `hermes-chat': the `model.options'
-;; completion candidates, the `config.set' model switch with its
-;; expensive-model confirmation loop, and API-key provider connect.  Part
-;; of the one logical chat module (see the require note in
-;; `hermes-chat.el'); it preserves the existing `hermes-chat--*' symbols.
+;; completion candidates, the model switch (`session.mutate' on Hermes
+;; 1.0.x, `config.set' on older backends) with its expensive-model
+;; confirmation loop, and API-key provider connect.  Part of the one
+;; logical chat module (see the require note in `hermes-chat.el'); it
+;; preserves the existing `hermes-chat--*' symbols.
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'url-util)
 (require 'hermes-transport)
 (require 'hermes-dashboard-transport)
 (require 'hermes-dashboard-rpc)
@@ -324,6 +326,103 @@ identity is part of the selection."
                            hermes-chat--create-overrides-retry-session-id)))
       (user-error "Reconnect or resume this chat before changing its settings"))))
 
+(defun hermes-chat--snapshot-missing-p (reason path)
+  "Return non-nil when REASON is a missing-snapshot error for PATH."
+  (and (stringp reason)
+       (or (string-match-p "(HTTP 404): Not Found\\'" reason)
+           (string-suffix-p
+            (concat "(HTTP 404): No such API endpoint: " path)
+            reason))))
+
+(defun hermes-chat--set-model-legacy
+    (client session-id candidate confirm resolve reject)
+  "Set CANDIDATE on CLIENT's SESSION-ID through `config.set'.
+CONFIRM acknowledges a pricier model; RESOLVE and REJECT settle it."
+  (hermes-dashboard-transport-config-set
+   client "model" (hermes-chat--model-config-value candidate)
+   :session-id session-id :confirm-expensive-model confirm
+   :resolve resolve :reject reject))
+
+(defun hermes-chat--send-model-mutation
+    (client session-id candidate confirm snapshot resolve reject)
+  "Send CLIENT's model mutation for SESSION-ID, fenced by SNAPSHOT.
+CANDIDATE is the model plist; CONFIRM, a string, is the owner's token
+after an accepted guarded target.  RESOLVE and REJECT settle it.  A
+backend without the method falls back to `config.set'."
+  (let ((payload
+         (append `((model . ,(plist-get candidate :model)))
+                 (and (plist-get candidate :provider)
+                      `((provider
+                         . ,(plist-get candidate :provider))))
+                 (and (stringp confirm)
+                      `((confirm . ,confirm))))))
+    (hermes-dashboard-transport-session-mutate
+     client "model" payload
+     :session-id session-id
+     :request-id (md5 (format "%s:%s:%s:model"
+                              (emacs-pid) (current-time) (random)))
+     :expected-revision
+     (hermes-transport--get snapshot 'runtime_revision)
+     :expected-generation
+     (hermes-transport--get snapshot 'runtime_generation)
+     :resolve resolve
+     :reject (lambda (message)
+               (if (eql (get-text-property 0 'hermes-rpc-code
+                                           message)
+                        -32601)
+                   (hermes-chat--set-model-legacy
+                    client session-id candidate confirm
+                    resolve reject)
+                 (funcall reject message))))))
+
+(defun hermes-chat--mutate-model
+    (client session-id candidate confirm resolve reject)
+  "Switch the model of CLIENT's SESSION-ID to CANDIDATE.
+CONFIRM is the owner's confirmation token; RESOLVE and REJECT settle
+the switch."
+  (let ((path (concat "/api/sessions/"
+                      (url-hexify-string session-id)
+                      "/mutation-snapshot")))
+    (hermes--promise-then
+     (hermes-dashboard-transport-api-request-async
+      "GET" path :client client)
+     (lambda (snapshot)
+       (if (not (and (equal (hermes-transport--get
+                            snapshot 'exists)
+                            t)
+                     (integerp (hermes-transport--get
+                                snapshot 'runtime_revision))
+                     (integerp (hermes-transport--get
+                                snapshot 'runtime_generation))))
+           (funcall reject "Session mutation snapshot unavailable")
+         (hermes-chat--send-model-mutation
+          client session-id candidate confirm snapshot resolve
+          reject)))
+     (lambda (reason)
+       (if (hermes-chat--snapshot-missing-p reason path)
+           (hermes-chat--set-model-legacy
+            client session-id candidate confirm resolve reject)
+         (funcall reject reason))))))
+
+(cl-defun hermes-chat--dashboard-switch-model
+    (client key value &key session-id confirm-expensive-model candidate
+            resolve reject)
+  "Set KEY's VALUE on CLIENT's attached SESSION-ID.
+Hermes 1.0.x refuses `config.set' for a model and takes the pick as
+a revision-fenced `session.mutate'; CANDIDATE is its plist.
+CONFIRM-EXPENSIVE-MODEL is the owner's confirmation token after the
+user accepted a guarded target.  Without CANDIDATE, or for another
+key, the `config.set' frame is sent as before.  RESOLVE and REJECT
+settle it."
+  (if (and (equal key "model") candidate)
+      (hermes-chat--mutate-model client session-id candidate
+                                 confirm-expensive-model
+                                 resolve reject)
+    (hermes-dashboard-transport-config-set
+     client key value :session-id session-id
+     :confirm-expensive-model confirm-expensive-model
+     :resolve resolve :reject reject)))
+
 (defun hermes-chat--apply-model (buffer client candidate confirm &optional context)
   "Set CANDIDATE on BUFFER's session via CLIENT.
 CONFIRM acknowledges an expensive-model confirmation prompt.  A fresh chat
@@ -334,10 +433,10 @@ Other detached sessions must reconnect or resume first."
     (with-current-buffer buffer
       (hermes-chat--require-setting-session)
       (if (hermes-chat--dashboard-session-attached-p)
-          (hermes-dashboard-transport-config-set
+          (hermes-chat--dashboard-switch-model
            client "model" (hermes-chat--model-config-value candidate)
            :session-id hermes-chat--dashboard-active-session-id
-           :confirm-expensive-model confirm
+           :confirm-expensive-model confirm :candidate candidate
            :resolve (lambda (result)
                       (hermes-chat--model-set-result
                        buffer client candidate result confirm context))
@@ -360,8 +459,8 @@ Other detached sessions must reconnect or resume first."
 (defun hermes-chat--model-set-result
     (buffer client candidate result confirmed &optional context)
   "Report CANDIDATE switch RESULT for BUFFER, re-confirming through CLIENT.
-CONFIRMED is non-nil after the user has already accepted an expensive-model
-confirmation prompt."
+CONFIRMED is non-nil after the user accepted an expensive-model confirmation; on
+the mutation path it is the owner's token."
   (when (hermes-chat--model-switch-current-p context)
     (hermes-chat--in-buffer buffer
       (if (hermes-transport--get result 'confirm_required)
@@ -375,12 +474,18 @@ confirmation prompt."
                  (or (hermes-transport--scalar-string
                       (hermes-transport--get result 'confirm_message))
                      "Confirm switching to this model? "))
-                (hermes-chat--apply-model buffer client candidate t context)
+                (hermes-chat--apply-model buffer client candidate
+                  (or (hermes-transport--scalar-string
+                       (hermes-transport--get result 'confirm))
+                      t)
+                  context)
               (when (hermes-chat--model-switch-current-p context)
                 (hermes-chat--in-buffer buffer
                   (hermes-chat--insert-local-status
                    "Model switch cancelled" 'ready)))))
         (when (hermes-chat--dashboard-session-attached-p)
+          (setq hermes-chat--model
+                (hermes-chat--model-display-name candidate))
           (hermes-chat--clear-pending-model-override))
         (hermes-chat--insert-local-status
          (format "Model set to %s"

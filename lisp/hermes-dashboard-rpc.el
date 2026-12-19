@@ -301,6 +301,17 @@ for confirmation.  RESOLVE and REJECT receive the asynchronous result or error."
   :args (key value) :keys (session-id confirm-expensive-model))
 
 (hermes-dashboard-transport-define-rpc
+    hermes-dashboard-transport-session-mutate "session.mutate"
+  "Send `session.mutate' with OPERATION and PAYLOAD for CLIENT.
+SESSION-ID selects the session.  REQUEST-ID makes the write retry-
+idempotent; EXPECTED-REVISION and EXPECTED-GENERATION fence it on
+the session's current state.  RESOLVE and REJECT receive the result
+or error."
+  :args (operation payload)
+  :keys (request-id expected-revision expected-generation)
+  :session t)
+
+(hermes-dashboard-transport-define-rpc
     hermes-dashboard-transport-config-get "config.get"
   "Send a `config.get' request reading KEY on CLIENT.
 CWD scopes the `project' key; SESSION-ID scopes live-session keys such as

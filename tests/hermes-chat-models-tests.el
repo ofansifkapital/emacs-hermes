@@ -312,7 +312,7 @@
                     (should (functionp table))
                     (setq seen-default default)
                     (if (eq pick 'default) default pick)))
-                 ((symbol-function 'hermes-dashboard-transport-config-set)
+                 ((symbol-function 'hermes-chat--dashboard-switch-model)
                   (lambda (_client _key value &rest _) (setq applied value))))
          (hermes-chat--prompt-and-set-model
           (current-buffer) 'client hermes-test--grouped-model-catalog
@@ -349,7 +349,7 @@
                                    "claude · Anthropic (anthropic)"))
                     ;; Accepting the (absent) default returns the empty string.
                     (or default "")))
-                 ((symbol-function 'hermes-dashboard-transport-config-set)
+                 ((symbol-function 'hermes-chat--dashboard-switch-model)
                   (lambda (_client _key value &rest _) (setq applied value))))
          (hermes-chat--prompt-and-set-model
           (current-buffer) 'client catalog (hermes-chat--model-switch-context)))
@@ -370,7 +370,7 @@
                 (lambda (_prompt _table _pred _require _initial _history default)
                   (setq seen-default default)
                   default))
-               ((symbol-function 'hermes-dashboard-transport-config-set)
+               ((symbol-function 'hermes-chat--dashboard-switch-model)
                 (lambda (_client _key value &rest _) (setq applied value))))
        (hermes-chat--prompt-and-set-model
         (current-buffer) 'client hermes-test--grouped-model-catalog
@@ -391,7 +391,7 @@
      (cl-letf (((symbol-function 'completing-read)
                 (lambda (_prompt _table _pred _require _initial _history default)
                   default))
-               ((symbol-function 'hermes-dashboard-transport-config-set)
+               ((symbol-function 'hermes-chat--dashboard-switch-model)
                 (lambda (_client _key value &rest _) (setq applied value))))
        (hermes-chat--prompt-and-set-model
         (current-buffer) 'client hermes-test--grouped-model-catalog
@@ -410,7 +410,7 @@
                   (with-current-buffer owner
                     (hermes-chat--capture-session-identity '(:model "haiku")))
                   default))
-               ((symbol-function 'hermes-dashboard-transport-config-set)
+               ((symbol-function 'hermes-chat--dashboard-switch-model)
                 (lambda (_client _key value &rest _) (setq applied value))))
        (hermes-chat--prompt-and-set-model
         (current-buffer) 'client hermes-test--grouped-model-catalog
@@ -428,7 +428,7 @@
                 (lambda (_prompt _table _pred _require _initial _history default)
                   (setq seen-default default)
                   default))
-               ((symbol-function 'hermes-dashboard-transport-config-set)
+               ((symbol-function 'hermes-chat--dashboard-switch-model)
                 (lambda (_client _key value &rest _) (setq applied value))))
        (hermes-chat--prompt-and-set-model
         (current-buffer) 'client hermes-test--grouped-model-catalog
@@ -536,7 +536,8 @@
                      fresh)))))
 
 (ert-deftest hermes-chat-switch-model-sets-chosen-model ()
-  "Switching prompts from model.options and applies the choice via config.set."
+  "Switching prompts from model.options and applies the choice
+through `hermes-chat--dashboard-switch-model."
   (let (set-key set-value set-session set-confirm)
     (cl-letf (((symbol-function 'hermes-dashboard-transport-model-options)
                (lambda (_client &rest args)
@@ -551,7 +552,7 @@
                  (let ((choice (cl-find "beta" (all-completions "" coll) :test #'string-match-p)))
                    (should choice)
                    choice)))
-              ((symbol-function 'hermes-dashboard-transport-config-set)
+              ((symbol-function 'hermes-chat--dashboard-switch-model)
                (lambda (_client key value &rest args)
                  (setq set-key key set-value value
                        set-session (plist-get args :session-id)
@@ -568,6 +569,225 @@
        (should (equal set-session "sid-1"))
        (should-not set-confirm)
        (should (string-match-p "Model set to beta" (buffer-string)))))))
+
+(ert-deftest hermes-chat-dashboard-set-model-sends-a-fenced-mutation ()
+  "An attached session's switch is a mutation fenced by a fresh snapshot."
+  (let (rest-call mutation)
+    (cl-letf (((symbol-function 'hermes-dashboard-transport-model-options)
+               (lambda (_client &rest args)
+                 (funcall (plist-get args :resolve)
+                          '((model . "old-model")
+                            (providers
+                             . (((slug . "p1") (authenticated . t)
+                                 (name . "Provider One")
+                                 (models . ("alpha" "beta")))))))))
+              ((symbol-function 'completing-read)
+               (lambda (_prompt coll &rest _)
+                 (let ((choice (cl-find "beta" (all-completions "" coll)
+                                        :test #'string-match-p)))
+                   (should choice)
+                   choice)))
+              ((symbol-function 'hermes-dashboard-transport-api-request-async)
+               (lambda (method path &rest _args)
+                 (setq rest-call (list method path))
+                 (hermes--promise-resolved
+                  '((exists . t) (runtime_revision . 7)
+                    (runtime_generation . 3)))))
+              ((symbol-function 'hermes-dashboard-transport-session-mutate)
+               (lambda (_client operation payload &rest args)
+                 (setq mutation (list operation payload args))
+                 (funcall (plist-get args :resolve) '((model . "beta"))))))
+      (hermes-test-with-chat-buffer
+       (setq hermes-chat--dashboard-client (hermes-test--dashboard-client)
+             hermes-chat--dashboard-active-session-id "sid-1"
+             hermes-chat--dashboard-session-ready-p t)
+       (hermes-chat-switch-model)
+       (should (equal rest-call
+                      '("GET" "/api/sessions/sid-1/mutation-snapshot")))
+       (should (equal (nth 0 mutation) "model"))
+       (let ((payload (nth 1 mutation)) (args (nth 2 mutation)))
+         (should (equal (cdr (assq 'model payload)) "beta"))
+         (should (equal (cdr (assq 'provider payload)) "p1"))
+         (should (equal (plist-get args :session-id) "sid-1"))
+         (should (equal (plist-get args :expected-revision) 7))
+         (should (equal (plist-get args :expected-generation) 3))
+         (should (stringp (plist-get args :request-id)))
+         (should-not (string-empty-p (plist-get args :request-id))))
+       (should (string-match-p "Model set to beta" (buffer-string)))
+       (should (equal hermes-chat--model "beta"))))))
+
+(ert-deftest hermes-chat-dashboard-set-model-resends-the-confirmation-token ()
+  "An accepted guarded target is re-sent with its token behind the same fence."
+  (let (rest-call mutations)
+    (cl-letf (((symbol-function 'hermes-dashboard-transport-model-options)
+               (lambda (_client &rest args)
+                 (funcall (plist-get args :resolve)
+                          '((model . "old-model")
+                            (providers
+                             . (((slug . "p1") (authenticated . t)
+                                 (name . "Provider One")
+                                 (models . ("alpha" "beta")))))))))
+              ((symbol-function 'completing-read)
+               (lambda (_prompt coll &rest _)
+                 (let ((choice (cl-find "beta" (all-completions "" coll)
+                                        :test #'string-match-p)))
+                   (should choice)
+                   choice)))
+              ((symbol-function 'yes-or-no-p) (lambda (&rest _) t))
+              ((symbol-function 'hermes-dashboard-transport-api-request-async)
+               (lambda (method path &rest _args)
+                 (setq rest-call (list method path))
+                 (hermes--promise-resolved
+                  '((exists . t) (runtime_revision . 7)
+                    (runtime_generation . 3)))))
+              ((symbol-function 'hermes-dashboard-transport-session-mutate)
+               (lambda (_client _operation payload &rest args)
+                 (push (list payload (plist-get args :expected-revision)
+                             (plist-get args :expected-generation)
+                             (plist-get args :request-id))
+                       mutations)
+                 (funcall (plist-get args :resolve)
+                          (if (= (length mutations) 1)
+                              '((status . "confirmation_required")
+                                (confirm_required . t) (confirm . "tok-1"))
+                            '((model . "beta")))))))
+      (hermes-test-with-chat-buffer
+       (setq hermes-chat--dashboard-client (hermes-test--dashboard-client)
+             hermes-chat--dashboard-active-session-id "sid-1"
+             hermes-chat--dashboard-session-ready-p t)
+       (hermes-chat-switch-model)
+       (should (= (length mutations) 2))
+       (let ((ordered (nreverse mutations)))
+         (pcase-let ((`(,first-payload ,revision ,generation ,request-id)
+                      (nth 0 ordered))
+                     (`(,second-payload ,revision-2 ,generation-2 ,request-id-2)
+                      (nth 1 ordered)))
+           (should-not (assq 'confirm first-payload))
+           (should (equal (assq 'confirm second-payload) '(confirm . "tok-1")))
+           (should (equal (list revision generation) '(7 3)))
+           (should (equal (list revision-2 generation-2) '(7 3)))
+           (dolist (id (list request-id request-id-2))
+             (should (stringp id))
+             (should-not (string-empty-p id)))))
+       (should (string-match-p "Model set to beta" (buffer-string)))))))
+
+(ert-deftest hermes-chat-dashboard-set-model-keeps-config-set-without-a-snapshot-route ()
+  "A backend without the snapshot route gets the older `config.set' frame."
+  (let (rest-call legacy)
+    (cl-letf (((symbol-function 'hermes-dashboard-transport-model-options)
+               (lambda (_client &rest args)
+                 (funcall (plist-get args :resolve)
+                          '((model . "old-model")
+                            (providers
+                             . (((slug . "p1") (authenticated . t)
+                                 (name . "Provider One")
+                                 (models . ("alpha" "beta")))))))))
+              ((symbol-function 'completing-read)
+               (lambda (_prompt coll &rest _)
+                 (let ((choice (cl-find "beta" (all-completions "" coll)
+                                        :test #'string-match-p)))
+                   (should choice)
+                   choice)))
+              ((symbol-function 'hermes-dashboard-transport-api-request-async)
+               (lambda (method path &rest _args)
+                 (setq rest-call (list method path))
+                 (hermes--promise-rejected
+                  "(HTTP 404): No such API endpoint: /api/sessions/sid-1/mutation-snapshot")))
+              ((symbol-function 'hermes-dashboard-transport-session-mutate)
+               (lambda (&rest _)
+                 (ert-fail "No snapshot route: the mutation must not be sent")))
+              ((symbol-function 'hermes-dashboard-transport-config-set)
+               (lambda (_client key value &rest args)
+                 (setq legacy (list key value (plist-get args :session-id)))
+                 (funcall (plist-get args :resolve) `((key . ,key))))))
+      (hermes-test-with-chat-buffer
+       (setq hermes-chat--dashboard-client (hermes-test--dashboard-client)
+             hermes-chat--dashboard-active-session-id "sid-1"
+             hermes-chat--dashboard-session-ready-p t)
+       (hermes-chat-switch-model)
+       (should (equal rest-call
+                      '("GET" "/api/sessions/sid-1/mutation-snapshot")))
+       (should (equal legacy '("model" "beta --provider p1" "sid-1")))
+       (should (string-match-p "Model set to beta" (buffer-string)))))))
+
+(ert-deftest hermes-chat-dashboard-set-model-keeps-config-set-on-an-unknown-method ()
+  "A backend without `session.mutate' gets the older `config.set' frame."
+  (let (rest-call (attempts 0) legacy)
+    (cl-letf (((symbol-function 'hermes-dashboard-transport-model-options)
+               (lambda (_client &rest args)
+                 (funcall (plist-get args :resolve)
+                          '((model . "old-model")
+                            (providers
+                             . (((slug . "p1") (authenticated . t)
+                                 (name . "Provider One")
+                                 (models . ("alpha" "beta")))))))))
+              ((symbol-function 'completing-read)
+               (lambda (_prompt coll &rest _)
+                 (let ((choice (cl-find "beta" (all-completions "" coll)
+                                        :test #'string-match-p)))
+                   (should choice)
+                   choice)))
+              ((symbol-function 'hermes-dashboard-transport-api-request-async)
+               (lambda (method path &rest _args)
+                 (setq rest-call (list method path))
+                 (hermes--promise-resolved
+                  '((exists . t) (runtime_revision . 7)
+                    (runtime_generation . 3)))))
+              ((symbol-function 'hermes-dashboard-transport-session-mutate)
+               (lambda (_client _operation _payload &rest args)
+                 (setq attempts (1+ attempts))
+                 (funcall (plist-get args :reject)
+                          (propertize "unknown method: session.mutate"
+                                      'hermes-rpc-code -32601
+                                      'hermes-rpc-method "session.mutate"))))
+              ((symbol-function 'hermes-dashboard-transport-config-set)
+               (lambda (_client key value &rest args)
+                 (setq legacy (list key value (plist-get args :session-id)))
+                 (funcall (plist-get args :resolve) `((key . ,key))))))
+      (hermes-test-with-chat-buffer
+       (setq hermes-chat--dashboard-client (hermes-test--dashboard-client)
+             hermes-chat--dashboard-active-session-id "sid-1"
+             hermes-chat--dashboard-session-ready-p t)
+       (hermes-chat-switch-model)
+       (should (= attempts 1))
+       (should (equal legacy '("model" "beta --provider p1" "sid-1")))
+       (should (string-match-p "Model set to beta" (buffer-string)))))))
+
+(ert-deftest hermes-chat-dashboard-set-model-renders-a-mutation-refusal ()
+  "A refused mutation is rendered, and no `config.set' frame follows it."
+  (let (rest-call (config-sets 0))
+    (cl-letf (((symbol-function 'hermes-dashboard-transport-model-options)
+               (lambda (_client &rest args)
+                 (funcall (plist-get args :resolve)
+                          '((model . "old-model")
+                            (providers
+                             . (((slug . "p1") (authenticated . t)
+                                 (name . "Provider One")
+                                 (models . ("alpha" "beta")))))))))
+              ((symbol-function 'completing-read)
+               (lambda (_prompt coll &rest _)
+                 (let ((choice (cl-find "beta" (all-completions "" coll)
+                                        :test #'string-match-p)))
+                   (should choice)
+                   choice)))
+              ((symbol-function 'hermes-dashboard-transport-api-request-async)
+               (lambda (method path &rest _args)
+                 (setq rest-call (list method path))
+                 (hermes--promise-resolved
+                  '((exists . t) (runtime_revision . 7)
+                    (runtime_generation . 3)))))
+              ((symbol-function 'hermes-dashboard-transport-session-mutate)
+               (lambda (_client _operation _payload &rest args)
+                 (funcall (plist-get args :reject) "revision_conflict")))
+              ((symbol-function 'hermes-dashboard-transport-config-set)
+               (lambda (&rest _) (setq config-sets (1+ config-sets)))))
+      (hermes-test-with-chat-buffer
+       (setq hermes-chat--dashboard-client (hermes-test--dashboard-client)
+             hermes-chat--dashboard-active-session-id "sid-1"
+             hermes-chat--dashboard-session-ready-p t)
+       (hermes-chat-switch-model)
+       (should (zerop config-sets))
+       (should (string-match-p "revision_conflict" (buffer-string)))))))
 
 (ert-deftest hermes-chat-switch-model-refreshes-warm-catalog ()
   "The public picker refreshes even for a new session or replacement client."
@@ -598,7 +818,7 @@
                     (funcall (plist-get args :resolve) fresh)))
                  ((symbol-function 'hermes-dashboard-transport-session-create)
                   (lambda (&rest _) (ert-fail "Picker created a session")))
-                 ((symbol-function 'hermes-dashboard-transport-config-set)
+                 ((symbol-function 'hermes-chat--dashboard-switch-model)
                   (lambda (_client _key value &rest _args)
                     (setq applied value)))
                  (completing-read-function
@@ -744,7 +964,7 @@
                (lambda (text)
                  (setq prompt text)
                  t))
-              ((symbol-function 'hermes-dashboard-transport-config-set)
+              ((symbol-function 'hermes-chat--dashboard-switch-model)
                (lambda (_client _key value &rest args)
                  (should (equal value "beta --provider p1"))
                  (setq calls (1+ calls))
@@ -781,7 +1001,7 @@
                (lambda (_prompt coll &rest _)
                  (cl-find "beta" (all-completions "" coll) :test #'string-match-p)))
               ((symbol-function 'yes-or-no-p) (lambda (&rest _) t))
-              ((symbol-function 'hermes-dashboard-transport-config-set)
+              ((symbol-function 'hermes-chat--dashboard-switch-model)
                (lambda (_client _key value &rest args)
                  (should (equal value "beta --provider p1"))
                  (setq calls (1+ calls))
@@ -814,7 +1034,7 @@
                (lambda (_prompt coll &rest _)
                  (cl-find "beta" (all-completions "" coll) :test #'string-match-p)))
               ((symbol-function 'yes-or-no-p) (lambda (&rest _) nil))
-              ((symbol-function 'hermes-dashboard-transport-config-set)
+              ((symbol-function 'hermes-chat--dashboard-switch-model)
                (lambda (_client _key value &rest args)
                  (should (equal value "beta --provider p1"))
                  (setq calls (1+ calls))
@@ -842,7 +1062,7 @@
             ((symbol-function 'completing-read)
              (lambda (_prompt coll &rest _)
                (cl-find "beta" (all-completions "" coll) :test #'string-match-p)))
-            ((symbol-function 'hermes-dashboard-transport-config-set)
+            ((symbol-function 'hermes-chat--dashboard-switch-model)
              (lambda (_client _key _value &rest args)
                (funcall (plist-get args :reject) "backend denied"))))
     (hermes-test-with-chat-buffer
@@ -860,7 +1080,7 @@
                  (setq resolve (plist-get args :resolve))))
               ((symbol-function 'completing-read)
                (lambda (&rest _args) (setq prompted t) "model"))
-              ((symbol-function 'hermes-dashboard-transport-config-set)
+              ((symbol-function 'hermes-chat--dashboard-switch-model)
                (lambda (&rest _args) (setq applied t))))
       (hermes-test-with-chat-buffer
        (setq hermes-chat--dashboard-client (hermes-test--dashboard-client)
@@ -994,7 +1214,7 @@
                (lambda (&rest _)))
               ((symbol-function 'hermes-dashboard-transport-model-save-key)
                (lambda (&rest _) (setq saved t)))
-              ((symbol-function 'hermes-dashboard-transport-config-set)
+              ((symbol-function 'hermes-chat--dashboard-switch-model)
                (lambda (&rest _) (setq applied t))))
       (hermes-test-with-chat-buffer
         (setq hermes-chat--dashboard-client (hermes-test--dashboard-client)
@@ -1058,7 +1278,7 @@
                  (setq saved slug)
                  (funcall (plist-get args :resolve)
                           '((provider . ((slug . "deepseek")))))))
-              ((symbol-function 'hermes-dashboard-transport-config-set)
+              ((symbol-function 'hermes-chat--dashboard-switch-model)
                (lambda (_client key value &rest args)
                  (setq applied (cons key value))
                  (funcall (plist-get args :resolve) '((ok . t))))))
@@ -1082,7 +1302,7 @@
                (lambda (&rest _) (setq read-key t) "oauth-secret"))
               ((symbol-function 'hermes-dashboard-transport-model-save-key)
                (lambda (&rest _) (setq saved t)))
-              ((symbol-function 'hermes-dashboard-transport-config-set)
+              ((symbol-function 'hermes-chat--dashboard-switch-model)
                (lambda (&rest _) (setq applied t)))
               ((symbol-function 'message)
                (lambda (format-string &rest args)
@@ -1256,7 +1476,7 @@
                                                (models . ("model")))))))))
                  (completing-read-function
                   (lambda (_prompt collection &rest _) (car (all-completions "" collection))))
-                 ((symbol-function 'hermes-dashboard-transport-config-set)
+                 ((symbol-function 'hermes-chat--dashboard-switch-model)
                   (lambda (_client _key _value &rest args) (push args requests)))
                  ((symbol-function 'yes-or-no-p)
                   (lambda (&rest _)
