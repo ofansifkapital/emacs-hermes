@@ -3639,7 +3639,7 @@ reports its stderr diagnostic."
       (should (string-match-p "session.create" rejected)))))
 
 (ert-deftest hermes-transport-dashboard-request-timeout-varies-by-method ()
-  "A prompt submission gets longer than the customizable RPC timeout."
+  "A prompt and a compress mutation wait longer than the RPC timeout."
   (let ((client (make-hermes-dashboard-transport-client
                  :websocket 'fake-websocket
                  :ready-p t
@@ -3654,7 +3654,11 @@ reports its stderr diagnostic."
       (hermes-dashboard-transport-request client "session.create")
       (hermes-dashboard-transport-request client "prompt.submit")
       (hermes-dashboard-transport-request client "session.compress")
-      (should (equal (nreverse timeouts) '(30 1800 1800))))))
+      (hermes-dashboard-transport-request
+       client "session.mutate" '((operation . "model")))
+      (hermes-dashboard-transport-request
+       client "session.mutate" '((operation . "compress")))
+      (should (equal (nreverse timeouts) '(30 1800 30 30 1800))))))
 
 (ert-deftest hermes-transport-dashboard-model-save-key-sends-key-never-logs-it ()
   "`model.save_key' sends slug/api_key/session_id; a rejection never echoes the key."

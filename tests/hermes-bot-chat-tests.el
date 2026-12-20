@@ -502,11 +502,23 @@
             (call-interactively #'hermes-chat-send)))
         (if (equal choice "Compress conversation")
             (progn
-              (hermes-bot-test--reply
-               "session.resume" '((session_id . "runtime-a-again") (stored_session_id . "tip-a")
-                                  (running . :false) (messages . [])))
+              ;; The compress waits for the resumed session, so its snapshot
+              ;; read runs inside the reply: the stub wraps the reply.
+              (cl-letf (((symbol-function 'hermes-dashboard-transport-api-request-async)
+                         (lambda (&rest _args)
+                           (hermes--promise-resolved
+                            '((exists . t) (runtime_revision . 7)
+                              (runtime_generation . 3))))))
+                (hermes-bot-test--reply
+                 "session.resume" '((session_id . "runtime-a-again")
+                                    (stored_session_id . "tip-a")
+                                    (running . :false) (messages . []))))
               (should (equal (hermes-transport--get (car hermes-bot-test--wire) 'method)
-                             "session.compress"))
+                             "session.mutate"))
+              (should (equal (hermes-transport--get
+                              (hermes-transport--get (car hermes-bot-test--wire) 'params)
+                              'operation)
+                             "compress"))
               (should (equal (buffer-local-value 'hermes-chat--bot-chat-root chat) "root-a")))
           (let ((scratch (window-buffer)))
             (should-not (eq scratch chat))

@@ -1231,17 +1231,29 @@ via `hermes-chat--dashboard-slash-exec'."
       (hermes-chat--dashboard-slash-exec name arg (substring content 1)))))
 
 (defconst hermes-chat--compress-entry-id "status:compressing"
-  "Session-scoped EWOC id for a live `session.compress' progress line.")
+  "Session-scoped EWOC id for a live compress progress line.")
 
 (defun hermes-chat--compress-summary (result)
-  "Return display text for a `session.compress' RESULT."
-  (let* ((summary (hermes-transport--get result 'summary))
-         (headline (hermes-chat--result-string summary 'headline))
-         (token-line (hermes-chat--result-string summary 'token_line))
-         (note (hermes-chat--result-string summary 'note)))
-    (or (hermes-transport--non-empty-string
-         (string-join (delq nil (list headline token-line note)) "\n"))
-        "Compressed.")))
+  "Return display text for a `session.mutate' compress RESULT.
+Print a preview answer's report lines.  Print any other answer's own
+summary: its headline, token line and note."
+  (or (and (equal (hermes-transport--get result 'status) "preview")
+           (listp (hermes-transport--get result 'lines))
+           (string-join
+            (delq nil (mapcar (lambda (line)
+                                (and (stringp line) line))
+                              (hermes-transport--get result 'lines)))
+            "\n"))
+      (hermes-transport--non-empty-string
+       (string-join
+        (delq nil (list (hermes-chat--result-string
+                         (hermes-transport--get result 'summary) 'headline)
+                        (hermes-chat--result-string
+                         (hermes-transport--get result 'summary) 'token_line)
+                        (hermes-chat--result-string
+                         (hermes-transport--get result 'summary) 'note)))
+        "\n"))
+      "Compression returned no report"))
 
 (defun hermes-chat--compress-show (text status)
   "Show TEXT as the session-scoped compression line with STATUS."
@@ -1268,11 +1280,9 @@ via `hermes-chat--dashboard-slash-exec'."
        (let ((buffer (current-buffer))
              (context (hermes-chat--command-context client owner)))
          (hermes-chat--compress-show "Compressing…" 'running)
-         (hermes-dashboard-transport-session-compress
-          client
-          :session-id (plist-get context :session-id)
-          :focus-topic focus
-          :resolve
+         (hermes-chat--mutate-session
+          client (plist-get context :session-id) "compress"
+          (and focus `((focus . ,focus)))
           (lambda (result)
             (hermes-chat--in-buffer buffer
               (hermes-chat--command-finish
@@ -1280,7 +1290,6 @@ via `hermes-chat--dashboard-slash-exec'."
                (lambda ()
                  (hermes-chat--compress-show
                   (hermes-chat--compress-summary result) 'done)))))
-          :reject
           (lambda (message)
             (hermes-chat--in-buffer buffer
               (hermes-chat--command-finish

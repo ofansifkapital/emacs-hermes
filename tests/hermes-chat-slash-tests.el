@@ -1351,17 +1351,25 @@ A gateway that sends no display still shows the rebuilt invocation."
                                    :status)
                         "paused")))))))
 
-(ert-deftest hermes-chat-compact-uses-session-compress ()
-  "/compact uses session.compress and settles one progress line."
+(ert-deftest hermes-chat-compact-settles-one-line-from-a-mutation ()
+  "/compact is one `session.mutate' compress and settles one progress line."
   (let ((client (hermes-test--dashboard-client))
-        compress-args resolve)
+        mutate-args mutate-operation mutate-payload resolve reject)
     (cl-letf (((symbol-function 'hermes-dashboard-transport-slash-exec)
                (lambda (&rest _)
                  (ert-fail "compact must not use slash.exec")))
-              ((symbol-function 'hermes-dashboard-transport-session-compress)
-               (lambda (_client &rest args)
-                 (setq compress-args args
-                       resolve (plist-get args :resolve)))))
+              ((symbol-function 'hermes-dashboard-transport-api-request-async)
+               (lambda (&rest _args)
+                 (hermes--promise-resolved
+                  '((exists . t) (runtime_revision . 7)
+                    (runtime_generation . 3)))))
+              ((symbol-function 'hermes-dashboard-transport-session-mutate)
+               (lambda (_client operation payload &rest args)
+                 (setq mutate-args args
+                       mutate-operation operation
+                       mutate-payload payload
+                       resolve (plist-get args :resolve)
+                       reject (plist-get args :reject)))))
       (hermes-test-with-chat-buffer
        (setq hermes-chat--dashboard-client client
              hermes-chat--dashboard-active-session-id "sid-active"
@@ -1371,8 +1379,12 @@ A gateway that sends no display still shows the rebuilt invocation."
         (hermes-chat--make-entry 'assistant "settled reply" 'done))
        (insert "/compact keep blobs")
        (hermes-chat-send)
-       (should (equal (plist-get compress-args :session-id) "sid-active"))
-       (should (equal (plist-get compress-args :focus-topic) "keep blobs"))
+       (should (equal (plist-get mutate-args :session-id) "sid-active"))
+       (should (equal mutate-operation "compress"))
+       (should (equal mutate-payload '((focus . "keep blobs"))))
+       (should (equal (plist-get mutate-args :expected-revision) 7))
+       (should (equal (plist-get mutate-args :expected-generation) 3))
+       (should (stringp (plist-get mutate-args :request-id)))
        (should (equal (mapcar (lambda (entry) (plist-get entry :role))
                              (hermes-chat--entries))
                       '(user assistant status)))
@@ -1388,10 +1400,13 @@ A gateway that sends no display still shows the rebuilt invocation."
          (should (= 1 (length lines)))
          (should (string-match-p "4,000" (plist-get (car lines) :content))))
        (funcall resolve
-                '((status . "compressed")
-                  (summary . ((headline . "Compressed: 40 → 12 messages")
-                              (token_line . "Approx request size: ~120,000 → ~40,000 tokens")))))
-       (should (string-match-p "Compressed: 40 → 12" (buffer-string)))
+                '((target_session_id . "sid-active")
+                  (previous_target_session_id . "sid-active")
+                  (execution_generation . 4)
+                  (message_count . 12)
+                  (summary . ((headline . "Compressed: 40 to 12 messages")
+                              (token_line . "Approx request size: ~120,000 to ~40,000 tokens")))))
+       (should (string-match-p "Compressed: 40 to 12" (buffer-string)))
        (should (string-match-p "120,000" (buffer-string)))
        (should-not (string-match-p "Compressing" (buffer-string)))
        (should (= 1 (length
@@ -1401,13 +1416,18 @@ A gateway that sends no display still shows the rebuilt invocation."
                         (eq (plist-get entry :role) 'status))))))))))
 
 (ert-deftest hermes-chat-compact-reject-settles-progress-line ()
-  "A rejected session.compress replaces the pending compress line."
+  "A rejected compress mutation replaces the pending compress line."
   (let ((client (hermes-test--dashboard-client)) reject)
     (cl-letf (((symbol-function 'hermes-dashboard-transport-slash-exec)
                (lambda (&rest _)
                  (ert-fail "compact must not use slash.exec")))
-              ((symbol-function 'hermes-dashboard-transport-session-compress)
-               (lambda (_client &rest args)
+              ((symbol-function 'hermes-dashboard-transport-api-request-async)
+               (lambda (&rest _args)
+                 (hermes--promise-resolved
+                  '((exists . t) (runtime_revision . 7)
+                    (runtime_generation . 3)))))
+              ((symbol-function 'hermes-dashboard-transport-session-mutate)
+               (lambda (_client _operation _payload &rest args)
                  (setq reject (plist-get args :reject)))))
       (hermes-test-with-chat-buffer
        (setq hermes-chat--dashboard-client client
@@ -1421,13 +1441,18 @@ A gateway that sends no display still shows the rebuilt invocation."
        (should-not (string-match-p "Compressing" (buffer-string)))))))
 
 (ert-deftest hermes-chat-compact-ignores-stale-session-result ()
-  "A late session.compress result does not settle a successor chat."
+  "A late compress result does not settle a successor chat."
   (let ((client (hermes-test--dashboard-client)) resolve)
     (cl-letf (((symbol-function 'hermes-dashboard-transport-slash-exec)
                (lambda (&rest _)
                  (ert-fail "compact must not use slash.exec")))
-              ((symbol-function 'hermes-dashboard-transport-session-compress)
-               (lambda (_client &rest args)
+              ((symbol-function 'hermes-dashboard-transport-api-request-async)
+               (lambda (&rest _args)
+                 (hermes--promise-resolved
+                  '((exists . t) (runtime_revision . 7)
+                    (runtime_generation . 3)))))
+              ((symbol-function 'hermes-dashboard-transport-session-mutate)
+               (lambda (_client _operation _payload &rest args)
                  (setq resolve (plist-get args :resolve)))))
       (hermes-test-with-chat-buffer
        (setq hermes-chat--dashboard-client client
@@ -1441,6 +1466,95 @@ A gateway that sends no display still shows the rebuilt invocation."
                 '((summary . ((headline . "Compressed: 40 → 12 messages")))))
        (should (string-match-p "Compressing" (buffer-string)))
        (should-not (string-match-p "Compressed: 40" (buffer-string)))))))
+
+(ert-deftest hermes-chat-compact-sends-a-fenced-mutation ()
+  "A compress is one `session.mutate' operation fenced by a fresh snapshot."
+  (hermes-test-with-dashboard-prompt-session (client)
+    (funcall (hermes-chat--submit-resolve-callback
+              (current-buffer) hermes-chat--unsettled-submit-context)
+             '((status . "streaming")))
+    (hermes-test--emit-dashboard-prompt client "message.complete"
+                                        '((text . "first answer")))
+    (hermes-test--emit-dashboard-prompt client "session.info"
+                                        '((running . :false)))
+    (let (rest frames)
+      (let ((hermes-dashboard-transport-websocket-send-function
+             (lambda (_websocket text) (push text frames))))
+        (cl-letf (((symbol-function 'hermes-dashboard-transport-api-request-async)
+                   (lambda (method path &rest _args)
+                     (setq rest (list method path))
+                     (hermes--promise-resolved
+                      '((exists . t) (runtime_revision . 7)
+                        (runtime_generation . 3))))))
+          (hermes-chat--dashboard-compress "compact" "keep blobs")))
+      (should (equal rest '("GET" "/api/sessions/sid-prompt/mutation-snapshot")))
+      (should (= 1 (length frames)))
+      (let* ((frame (hermes-transport-json-parse (car frames)))
+             (params (hermes-transport--get frame 'params)))
+        (should (equal (hermes-transport--get frame 'method) "session.mutate"))
+        (should (equal (hermes-transport--get params 'operation) "compress"))
+        (should (equal (hermes-transport--get params 'session_id) "sid-prompt"))
+        (should (equal (hermes-transport--get params 'payload)
+                       '((focus . "keep blobs"))))
+        (should (equal (hermes-transport--get params 'expected_revision) 7))
+        (should (equal (hermes-transport--get params 'expected_generation) 3))
+        (should (stringp (hermes-transport--get params 'request_id)))))))
+
+(ert-deftest hermes-chat-compact-without-focus-sends-an-empty-payload ()
+  "A compress without a focus topic still carries the payload key, empty."
+  (hermes-test-with-dashboard-prompt-session (client)
+    (funcall (hermes-chat--submit-resolve-callback
+              (current-buffer) hermes-chat--unsettled-submit-context)
+             '((status . "streaming")))
+    (hermes-test--emit-dashboard-prompt client "message.complete"
+                                        '((text . "first answer")))
+    (hermes-test--emit-dashboard-prompt client "session.info"
+                                        '((running . :false)))
+    (let (frames)
+      (let ((hermes-dashboard-transport-websocket-send-function
+             (lambda (_websocket text) (push text frames))))
+        (cl-letf (((symbol-function 'hermes-dashboard-transport-api-request-async)
+                   (lambda (&rest _args)
+                     (hermes--promise-resolved
+                      '((exists . t) (runtime_revision . 7)
+                        (runtime_generation . 3))))))
+          (hermes-chat--dashboard-compress "compress" "")))
+      (should (= 1 (length frames)))
+      (should (string-match-p "\"payload\":{}" (car frames))))))
+
+(ert-deftest hermes-chat-compact-preview-and-noop-print-the-backend-report ()
+  "The line prints the backend's own report, never a fallback claim."
+  (dolist (case '((((status . "preview")
+                    (lines . ("would compress 12 messages" "keep 4")))
+                   . "would compress 12 messages\nkeep 4")
+                  (((status . "noop")
+                    (summary . ((noop . t)
+                                (headline . "No changes from compression: 6 messages"))))
+                   . "No changes from compression: 6 messages")))
+    (hermes-test-with-chat-buffer
+      (setq hermes-chat--dashboard-client (hermes-test--dashboard-client)
+            hermes-chat--dashboard-active-session-id "sid-active"
+            hermes-chat--dashboard-session-ready-p t)
+      (let (resolve)
+        (cl-letf (((symbol-function 'hermes-dashboard-transport-api-request-async)
+                   (lambda (&rest _args)
+                     (hermes--promise-resolved
+                      '((exists . t) (runtime_revision . 7)
+                        (runtime_generation . 3)))))
+                  ((symbol-function 'hermes-dashboard-transport-session-mutate)
+                   (lambda (_client _operation _payload &rest args)
+                     (setq resolve (plist-get args :resolve)))))
+          (insert "/compact")
+          (hermes-chat-send)
+          (should-not (null resolve))
+          (funcall resolve (car case))
+          (should (equal (plist-get
+                          (car (ewoc-collect
+                                hermes-chat--ewoc
+                                (lambda (entry)
+                                  (eq (plist-get entry :role) 'status))))
+                          :content)
+                         (cdr case))))))))
 
 (ert-deftest hermes-chat-reasoning-command-mutates-live-session ()
   "`/reasoning' sets and reads back the owned dashboard session."
