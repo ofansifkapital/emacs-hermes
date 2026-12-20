@@ -1878,6 +1878,109 @@ indicator is on, and not at all when it is off."
       client '((session_id . "sid-run") (running . t) (execution_generation . "9")))
      (should-not hermes-chat--execution-generation))))
 
+(defun hermes-test--turn-wire-event (client type payload &optional generation admission)
+  "Deliver TYPE with PAYLOAD as a frame of GENERATION and ADMISSION on CLIENT.
+The 1.0 gateway stamps every frame of a running turn with its generation
+and admission; a cancelled queued row's completion carries the admission
+of that row and no generation."
+  (hermes-dashboard-transport--handle-frame
+   client
+   (hermes-dashboard-transport--encode-frame
+    `((jsonrpc . "2.0") (method . "event")
+      (params . ((authority_epoch . "ep-1")
+                 ,@(and generation (list (cons 'execution_generation generation)))
+                 ,@(and admission (list (cons 'admission_id admission)))
+                 (type . ,type) (session_id . "sid-prompt")
+                 (payload . ,payload)))))))
+
+(ert-deftest hermes-chat-cancelled-queued-row-completion-keeps-turn-open ()
+  "A cancelled queued row's completion does not end the running turn."
+  (hermes-test-with-dashboard-prompt-session (client)
+    (funcall (hermes-chat--submit-resolve-callback
+              (current-buffer) hermes-chat--unsettled-submit-context)
+             '((status . "streaming")))
+    (let ((assistant hermes-chat--pending-assistant-id))
+      (hermes-test--turn-wire-event client "message.start" '((turn_id . "t1")) 7 "adm-u1")
+      (hermes-test--turn-wire-event client "tool.start"
+                                    '((tool_id . "call-1") (name . "terminal")) 7 "adm-u1")
+      ;; A second background result folds into the waiting one; the gateway
+      ;; cancels that row and publishes its completion: no status, no generation.
+      (hermes-test--turn-wire-event client "message.complete"
+                                    '((text . "") (content . "")
+                                      (admission_id . "adm-a0") (outcome . "cancelled"))
+                                    nil "adm-a0")
+      (should (equal hermes-chat--pending-assistant-id assistant))
+      (should-not hermes-test-notifications)
+      (hermes-test--turn-wire-event client "message.delta" '((text . "CLOSING TEXT")) 7 "adm-u1")
+      (should (equal (hermes-chat--entry-content-by-id assistant) "CLOSING TEXT"))
+      (hermes-test--turn-wire-event client "message.complete"
+                                    '((text . "CLOSING TEXT") (content . "CLOSING TEXT")
+                                      (status . "complete")) 7 "adm-u1")
+      (should-not hermes-chat--pending-assistant-id)
+      (should (string-match-p "CLOSING TEXT" (buffer-string)))
+      (should (= 1 (length hermes-test-notifications))))))
+
+(ert-deftest hermes-chat-older-generation-completion-keeps-turn-open ()
+  "A `done' stamped with an older generation does not end the running turn."
+  (hermes-test-with-dashboard-prompt-session (client)
+    (funcall (hermes-chat--submit-resolve-callback
+              (current-buffer) hermes-chat--unsettled-submit-context)
+             '((status . "streaming")))
+    (hermes-test--turn-wire-event client "message.start" '((turn_id . "t2")) 7 "adm-u1")
+    (hermes-test--turn-wire-event client "message.complete"
+                                  '((text . "late") (content . "late") (status . "complete"))
+                                  6 "adm-u0")
+    (should hermes-chat--pending-assistant-id)
+    (should-not hermes-test-notifications)
+    (hermes-test--turn-wire-event client "message.complete"
+                                  '((text . "own") (content . "own") (status . "complete"))
+                                  7 "adm-u1")
+    (should-not hermes-chat--pending-assistant-id)
+    (should (= 1 (length hermes-test-notifications)))))
+
+(ert-deftest hermes-chat-automation-message-start-opens-turn-with-card ()
+  "A backend-owned turn's `message.start' opens the turn and shows its card."
+  (hermes-test-with-dashboard-prompt-session (client)
+    (funcall (hermes-chat--submit-resolve-callback
+              (current-buffer) hermes-chat--unsettled-submit-context)
+             '((status . "streaming")))
+    (hermes-test--turn-wire-event client "message.start" '((turn_id . "t1")) 7 "adm-u1")
+    (hermes-test--turn-wire-event client "message.complete"
+                                  '((text . "FIRST TURN") (content . "FIRST TURN")
+                                    (status . "complete")) 7 "adm-u1")
+    (should-not hermes-chat--pending-assistant-id)
+    (should (= 1 (length hermes-test-notifications)))
+    ;; The notice's own turn: the gateway stamps a queued automation's claim
+    ;; with its card; the model's text is not display text.
+    (hermes-test--turn-wire-event client "message.start"
+                                  '((display_kind . "process_complete")
+                                    (display_text . "Background Process Finished: sh run-suite.sh")
+                                    (text . "[IMPORTANT: the process finished]")
+                                    (turn_id . "t3")) 8 "adm-a1")
+    (should hermes-chat--pending-assistant-id)
+    (should (= hermes-chat--execution-generation 8))
+    (should (string-match-p "Background Process Finished: sh run-suite.sh" (buffer-string)))
+    (should-not (string-match-p "IMPORTANT" (buffer-string)))
+    (hermes-test--turn-wire-event client "message.delta" '((text . "NOTICE REPLY")) 8 "adm-a1")
+    (hermes-test--turn-wire-event client "message.complete"
+                                  '((text . "NOTICE REPLY") (content . "NOTICE REPLY")
+                                    (status . "complete")) 8 "adm-a1")
+    (should (string-match-p "NOTICE REPLY" (buffer-string)))
+    (should-not hermes-chat--pending-assistant-id)
+    (let ((positions
+           (cl-loop for entry in (hermes-chat--entries)
+                    for position from 0
+                    when (and (eq (plist-get entry :role) 'status)
+                              (string-match-p "Background Process Finished"
+                                              (or (plist-get entry :content) "")))
+                    collect (list 'card position)
+                    when (and (eq (plist-get entry :role) 'assistant)
+                              (string-match-p "NOTICE REPLY"
+                                              (or (plist-get entry :content) "")))
+                    collect (list 'reply position))))
+      (should (equal positions '((card 2) (reply 3))))
+      (should (= 2 (length hermes-test-notifications))))))
+
 (ert-deftest hermes-chat-dashboard-record-session-binds-subscriber-token ()
   "Recording a session binds the buffer's subscriber token to its session id."
   :tags '(shared-socket-isolation)

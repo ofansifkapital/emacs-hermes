@@ -1212,6 +1212,9 @@ chat header can show them."
          (session-id (hermes-transport--get params 'session_id)))
     (when session-id
       (setq event (plist-put event :session-id session-id)))
+    (when-let* ((generation (hermes-transport--get params 'execution_generation))
+                ((integerp generation)))
+      (setq event (plist-put event :execution-generation generation)))
     (list event)))
 
 (defun hermes-dashboard-transport--tool-generating-event (type params payload)
@@ -1275,6 +1278,8 @@ Delegate non-activity events to the notice and display fallback phase."
      (list (hermes-dashboard-transport--message-interim-event type params payload)))
     ("message.complete"
      (list (hermes-dashboard-transport--message-complete-event type params payload)))
+    ("message.start"
+     (list (hermes-dashboard-transport--message-start-event type params payload)))
     ("tool.start"
      (list (hermes-dashboard-transport--tool-event type params payload "running")))
     ("tool.complete"
@@ -1290,6 +1295,22 @@ Delegate non-activity events to the notice and display fallback phase."
     ("thinking.delta"
      (list (hermes-dashboard-transport--payload-event type params payload 'thinking)))
     (_ (hermes-dashboard-transport--normalize-notice-events type params payload))))
+
+(defun hermes-dashboard-transport--message-start-event (type params payload)
+  "Return a normalized `message.start' event for TYPE, PARAMS and PAYLOAD.
+The Hermes 1.0 gateway stamps the claim of a queued automation (a
+finished background process) with its display card: `display_text' is
+what a viewer paints, while the card's `text' is the model's own notice,
+never display text.  A start without a card is normalized as before."
+  (let* ((event (car (hermes-dashboard-transport--generic-event type params payload)))
+         (card (hermes-transport--non-blank-string
+                (hermes-transport--scalar-string
+                 (hermes-transport--get payload 'display_text)))))
+    (if (and card (listp event))
+        (let ((copy (copy-sequence event)))
+          (cl-remf copy :content)
+          (append copy (list :display-text card)))
+      event)))
 
 ;;;; Session controls
 

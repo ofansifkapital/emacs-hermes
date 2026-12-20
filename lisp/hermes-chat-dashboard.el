@@ -919,6 +919,14 @@ so a new session can be started afterwards."
     (setf (plist-get context :application-boundary) t
           (plist-get context :application-terminal) nil)))
 
+(defun hermes-chat--note-message-start-card (event)
+  "Paint the display card EVENT's `message.start' carries, when it has one.
+The claim of a queued automation (a finished background process) opens a
+turn nobody typed; its card names what the turn answers, the line the
+TUI's transcript shows for the stored row."
+  (when-let* ((card (plist-get event :display-text)))
+    (hermes-chat--insert-local-status card)))
+
 (defun hermes-chat--dashboard-handle-message-start (assistant-id)
   "Record a message boundary and activate ASSISTANT-ID when server-queued."
   (setq hermes-chat--dashboard-last-start-idle-count
@@ -1033,6 +1041,22 @@ settlement order lives in one place."
          :settle-status (hermes-chat--dashboard-suppressed-terminal-status event)
          :header (hermes-chat--dashboard-suppressed-header-event event)
          :original event)))
+
+(defun hermes-chat--foreign-completion-event-p (event)
+  "Return non-nil when EVENT is a `done' frame that settles another turn.
+Every frame of a running turn carries that turn's `execution_generation'
+as `:execution-generation' on the event; a queued input cancelled behind
+the turn is published as a `message.complete' of its own with no
+generation.  While this chat holds a turn and its generation, a `done'
+that carries no generation or an older one is not this turn's
+settlement: the Ink TUI drops such a lifecycle frame.  A chat that holds
+no generation is left alone: the test harness sends none."
+  (and (eq (plist-get event :type) 'done)
+       hermes-chat--pending-assistant-id
+       (integerp hermes-chat--execution-generation)
+       (let ((generation (plist-get event :execution-generation)))
+         (not (and (integerp generation)
+                   (>= generation hermes-chat--execution-generation))))))
 
 (defun hermes-chat--stale-assistant-event-p (assistant-id event)
   "Return non-nil when EVENT belongs to an inactive ASSISTANT-ID."
@@ -1225,7 +1249,8 @@ applied in BUFFER while it still owns LIFETIME."
    ((hermes-chat--reconnected-status-event-p event)
     (hermes-chat--dashboard-handle-reconnected event))
    ((hermes-chat--message-start-status-event-p event)
-    (hermes-chat--dashboard-handle-message-start assistant-id))
+    (hermes-chat--dashboard-handle-message-start assistant-id)
+    (hermes-chat--note-message-start-card event))
    ((hermes-chat--closed-status-event-p event)
     (hermes-chat--handle-closed-status assistant-id event))
    ((and (eq (plist-get event :type) 'todo)
@@ -1630,6 +1655,8 @@ user entry, so it bounds its turn the way a user entry does."
   ;; Worker lifecycle feeds the roster and the spawning row's live card, not
   ;; per-child transcript rows.
   (unless (or (and dashboard-p
+                   (hermes-chat--foreign-completion-event-p event))
+              (and dashboard-p
                    (hermes-connectors--handle-event event))
               (and dashboard-p hermes-chat--work-owner
                    (hermes-chat--work-event-p event))
