@@ -592,7 +592,8 @@ model change through the shared core, the backend's confirmation
 question and its line.  During a running turn the gateway keeps the
 pick for the next turn, as for the TUI.  The chat's command owner is
 released when the pick is sent: the TUI waits for nothing.  A fresh chat
-stores the choice for its `session.create'; `reset' there clears it."
+gets its session first, like any typed command; only `reset' there is
+kept for the next session."
   (let ((parsed (hermes-chat--model-command-parse arg)))
     (if (plist-get parsed :usage)
         (hermes-chat--command-error (plist-get parsed :usage))
@@ -611,7 +612,6 @@ stores the choice for its `session.create'; `reset' there clears it."
            ;; before the pick is sent.
            (hermes-chat--command-stop owner)
            (let* ((candidate (list :model (plist-get parsed :model)))
-                  (attached (hermes-chat--dashboard-session-attached-p))
                   ;; The TUI has no busy guard: a running turn defers
                   ;; the pick, so only an idle chat keeps the guard.
                   (context (and (not (hermes-chat--active-turn-p))
@@ -621,22 +621,9 @@ stores the choice for its `session.create'; `reset' there clears it."
                           (plist-get parsed :provider)))
              (when (plist-get parsed :reasoning)
                (plist-put candidate :reasoning
-                          (plist-get parsed :reasoning))
-               (unless attached
-                 (setq hermes-chat--dashboard-create-reasoning-effort
-                       (plist-get parsed :reasoning)
-                       hermes-chat--runtime-flags
-                       (plist-put hermes-chat--runtime-flags
-                                  :reasoning-effort
-                                  (plist-get parsed :reasoning)))))
+                          (plist-get parsed :reasoning)))
              (hermes-chat--apply-model (current-buffer) client candidate
-                                       nil context)
-             (unless attached
-               (when (plist-get parsed :reasoning)
-                 (hermes-chat--insert-local-status
-                  (format "Reasoning set to %s (applies to next session)"
-                          (plist-get parsed :reasoning))
-                  'ready))))))))))
+                                       nil context))))))))
 
 (defun hermes-chat--slash-routing-refusal-p (message name)
   "Return non-nil for a proven pre-execution refusal of slash NAME.
