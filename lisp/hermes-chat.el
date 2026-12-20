@@ -4465,9 +4465,18 @@ An ordinary chat opens its successor under the same profile and backend."
          (cons '("new") #'hermes-chat--new-command)
          (cons '("model")
                (lambda (arg)
-                 (if (string-empty-p arg)
-                     (hermes-chat-switch-model)
-                   (hermes-chat--dashboard-set-model arg))))
+                 (cond
+                  ((string-empty-p arg) (hermes-chat-switch-model))
+                  ;; The TUI's two spellings: --refresh opens the picker
+                  ;; with a fresh list (the picker always fetches fresh);
+                  ;; --runtime is the backend's own /model handler.
+                  ((string-equal (string-trim arg) "--refresh")
+                   (hermes-chat-switch-model))
+                  ((let ((case-fold-search t))
+                     (string-match-p "\\`--runtime\\(?:[ \t\n]\\|$\\)" arg))
+                   (hermes-chat--dashboard-slash-exec
+                    "model" arg (concat "model " arg)))
+                  (t (hermes-chat--dashboard-set-model arg)))))
          (cons '("title" "rename")
                (lambda (arg)
                  (if (string-empty-p arg)

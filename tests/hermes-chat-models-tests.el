@@ -789,6 +789,16 @@ through `hermes-chat--dashboard-switch-model."
        (should (zerop config-sets))
        (should (string-match-p "revision_conflict" (buffer-string)))))))
 
+(ert-deftest hermes-chat-model-mutation-payload-carries-reasoning ()
+  "A candidate's level rides the model mutation; a token closes the payload."
+  (should (equal (hermes-chat--model-mutation-payload
+                  '(:model "m1" :provider "p1" :reasoning "high") nil)
+                 '((model . "m1") (provider . "p1") (reasoning . "high"))))
+  (should (equal (hermes-chat--model-mutation-payload '(:model "m1") nil)
+                 '((model . "m1"))))
+  (should (equal (hermes-chat--model-mutation-payload '(:model "m1") "tok")
+                 '((model . "m1") (confirm . "tok")))))
+
 (ert-deftest hermes-chat-switch-model-refreshes-warm-catalog ()
   "The public picker refreshes even for a new session or replacement client."
   (dolist (attached '(nil t))

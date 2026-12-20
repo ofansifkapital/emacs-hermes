@@ -396,13 +396,25 @@ number, else the backend's refusal."
         client session-id operation payload snapshot resolve reject)))
    reject))
 
+(defconst hermes-chat--model-reasoning-levels
+  '("none" "false" "disabled" "minimal" "low" "medium" "high" "xhigh"
+    "max" "ultra" "persistent")
+  "The levels a typed `/model NAME --reasoning LEVEL' accepts.
+The TUI's set (apps/shared/src/slash-input.ts,
+CANONICAL_REASONING_EFFORTS), which is what the backend's
+`parse_reasoning_effort' accepts.  The reasoning picker keeps its own
+shorter list.")
+
 (defun hermes-chat--model-mutation-payload (candidate confirm)
   "Return the `model' mutation payload for CANDIDATE.
 CONFIRM, a string, is the owner's token after an accepted guarded
-target."
+target.  CANDIDATE's :reasoning, when present, is the level the backend
+commits with the model."
   (append `((model . ,(plist-get candidate :model)))
           (and (plist-get candidate :provider)
                `((provider . ,(plist-get candidate :provider))))
+          (and (plist-get candidate :reasoning)
+               `((reasoning . ,(plist-get candidate :reasoning))))
           (and (stringp confirm) `((confirm . ,confirm)))))
 
 (defun hermes-chat--send-model-mutation
@@ -495,10 +507,29 @@ Other detached sessions must reconnect or resume first."
     (buffer client candidate result confirmed &optional context)
   "Report CANDIDATE switch RESULT for BUFFER, re-confirming through CLIENT.
 CONFIRMED is non-nil after the user accepted an expensive-model confirmation; on
-the mutation path it is the owner's token."
+the mutation path it is the owner's token.  A deferred RESULT (a turn is
+running) prints the deferred line and changes nothing here.  An applied
+RESULT prints the backend's note when it carries one (a reset that changed
+nothing), else the switched line, then the effort committed with the model.
+CONTEXT guards a late answer for the chat that asked."
   (when (hermes-chat--model-switch-current-p context)
     (hermes-chat--in-buffer buffer
-      (if (hermes-transport--get result 'confirm_required)
+      (let ((deferred
+             (equal (hermes-transport--scalar-string
+                     (hermes-transport--get result 'status))
+                    "deferred"))
+            (name (or (hermes-transport--non-empty-string
+                       (hermes-transport--get result 'model))
+                      (hermes-chat--model-display-name candidate)))
+            (note (hermes-transport--non-empty-string
+                   (hermes-transport--get result 'note)))
+            (effort (hermes-transport--non-empty-string
+                     (hermes-transport--get result 'effort))))
+        (cond
+         (deferred
+          (hermes-chat--insert-local-status
+           (format "Model set to %s (applies next turn)" name) 'ready))
+         ((hermes-transport--get result 'confirm_required)
           (if confirmed
               (hermes-chat--command-error
                (format "Model switch still requires confirmation: %s"
@@ -517,15 +548,20 @@ the mutation path it is the owner's token."
               (when (hermes-chat--model-switch-current-p context)
                 (hermes-chat--in-buffer buffer
                   (hermes-chat--insert-local-status
-                   "Model switch cancelled" 'ready)))))
-        (when (hermes-chat--dashboard-session-attached-p)
-          (setq hermes-chat--model
-                (hermes-chat--model-display-name candidate))
-          (hermes-chat--clear-pending-model-override))
-        (hermes-chat--insert-local-status
-         (format "Model set to %s"
-                 (hermes-chat--model-display-name candidate))
-         'ready)))))
+                   "Model switch cancelled" 'ready))))))
+         (t
+          (when (hermes-chat--dashboard-session-attached-p)
+            (setq hermes-chat--model name)
+            (hermes-chat--clear-pending-model-override))
+          (when effort
+            (setq hermes-chat--runtime-flags
+                  (plist-put hermes-chat--runtime-flags :reasoning-effort
+                             effort))
+            (force-mode-line-update))
+          (hermes-chat--insert-local-status
+           (concat (or note (format "Model set to %s" name))
+                   (and effort (format "\nReasoning effort:  %s" effort)))
+           'ready)))))))
 
 (defun hermes-chat--apply-selected-model
     (buffer client candidate provider context)
