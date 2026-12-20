@@ -1836,19 +1836,27 @@ A gateway that sends no display still shows the rebuilt invocation."
        (hermes-chat-send)
        (should (equal request '("reasoning" "ultra" nil)))))))
 
-(ert-deftest hermes-chat-model-command-sets-explicit-model-on-live-session ()
-  "`/model MODEL' uses typed config.set without opening the model picker."
+(ert-deftest hermes-chat-model-command-sends-one-fenced-mutation ()
+  "`/model NAME --provider X' is one session.mutate model, as the TUI reads it."
   (let ((client (hermes-test--dashboard-client)) request)
-    (cl-letf (((symbol-function 'hermes-dashboard-transport-config-set)
-               (lambda (_client key value &rest args)
+    (cl-letf (((symbol-function 'hermes-dashboard-transport-api-request-async)
+               (lambda (&rest _args)
+                 (hermes--promise-resolved
+                  '((exists . t) (runtime_revision . 7)
+                    (runtime_generation . 3)))))
+              ((symbol-function 'hermes-dashboard-transport-session-mutate)
+               (lambda (_client operation payload &rest args)
                  (setq request
-                       (list key value (plist-get args :session-id)
-                             (plist-get args :confirm-expensive-model)))
+                       (list operation payload
+                             (plist-get args :session-id)
+                             (plist-get args :expected-revision)
+                             (plist-get args :expected-generation)))
                  (funcall (plist-get args :resolve)
-                          `((value . ,value)))))
+                          '((model . "gpt-5.6") (provider . "openai-codex")
+                            (execution_generation . 4)))))
               ((symbol-function 'hermes-chat-switch-model)
                (lambda (&rest _args)
-                 (ert-fail "Explicit /model must not open completing-read")))
+                 (ert-fail "Explicit /model must not open the picker")))
               ((symbol-function 'hermes-dashboard-transport-slash-exec)
                (lambda (&rest _args)
                  (ert-fail "Explicit /model must not use slash.exec"))))
@@ -1859,26 +1867,32 @@ A gateway that sends no display still shows the rebuilt invocation."
        (insert "/model gpt-5.6 --provider openai-codex")
        (hermes-chat-send)
        (should (equal request
-                      '("model" "gpt-5.6 --provider openai-codex"
-                        "sid-active" nil)))
+                      '("model"
+                        ((model . "gpt-5.6") (provider . "openai-codex"))
+                        "sid-active" 7 3)))
        (should-not hermes-chat--command-owner)
-       (should (string-match-p "Model set to gpt-5.6"
-                               (buffer-string)))))))
+       (should (string-match-p "Model set to gpt-5.6" (buffer-string)))))))
 
 (ert-deftest hermes-chat-model-command-confirms-expensive-model ()
   "`/model MODEL' retries an expensive switch only after confirmation."
   (let ((client (hermes-test--dashboard-client))
         (calls 0)
-        confirms)
-    (cl-letf (((symbol-function 'hermes-dashboard-transport-config-set)
-               (lambda (_client _key _value &rest args)
+        payloads)
+    (cl-letf (((symbol-function 'hermes-dashboard-transport-api-request-async)
+               (lambda (&rest _args)
+                 (hermes--promise-resolved
+                  '((exists . t) (runtime_revision . 7)
+                    (runtime_generation . 3)))))
+              ((symbol-function 'hermes-dashboard-transport-session-mutate)
+               (lambda (_client _operation payload &rest args)
                  (cl-incf calls)
-                 (push (plist-get args :confirm-expensive-model) confirms)
+                 (push payload payloads)
                  (funcall (plist-get args :resolve)
                           (if (= calls 1)
                               '((confirm_required . t)
-                                (confirm_message . "Expensive model"))
-                            '((value . "gpt-5.6"))))))
+                                (confirm_message . "Expensive model")
+                                (confirm . "tok"))
+                            '((model . "gpt-5.6"))))))
               ((symbol-function 'yes-or-no-p) (lambda (_prompt) t)))
       (hermes-test-with-chat-buffer
        (setq hermes-chat--dashboard-client client
@@ -1887,37 +1901,29 @@ A gateway that sends no display still shows the rebuilt invocation."
        (insert "/model gpt-5.6 --provider openai-codex")
        (hermes-chat-send)
        (should (= calls 2))
-       (should (equal (nreverse confirms) '(nil t)))
+       (should (equal (nreverse payloads)
+                      '(((model . "gpt-5.6") (provider . "openai-codex"))
+                        ((model . "gpt-5.6") (provider . "openai-codex")
+                         (confirm . "tok")))))
+       (should (string-match-p "Model set to gpt-5.6" (buffer-string)))
        (should-not hermes-chat--command-owner)))))
 
 (ert-deftest hermes-chat-model-command-does-not-confirm-into-replacement-session ()
   "An expensive confirmation cannot redirect its retry to a replacement session."
-  (let ((client (hermes-test--dashboard-client)) calls)
-    (cl-letf (((symbol-function 'hermes-dashboard-transport-config-set)
-               (lambda (_client _key _value &rest args)
-                 (push (plist-get args :session-id) calls)
+  (let ((client (hermes-test--dashboard-client)) sessions prompted)
+    (cl-letf (((symbol-function 'hermes-dashboard-transport-api-request-async)
+               (lambda (&rest _args)
+                 (hermes--promise-resolved
+                  '((exists . t) (runtime_revision . 7)
+                    (runtime_generation . 3)))))
+              ((symbol-function 'hermes-dashboard-transport-session-mutate)
+               (lambda (_client _operation _payload &rest args)
+                 (push (plist-get args :session-id) sessions)
+                 (setq hermes-chat--dashboard-active-session-id "sid-new")
                  (funcall (plist-get args :resolve)
                           '((confirm_required . t)
-                            (confirm_message . "Expensive model")))))
-              ((symbol-function 'yes-or-no-p)
-               (lambda (_prompt)
-                 (setq hermes-chat--dashboard-active-session-id "sid-new")
-                 t)))
-      (hermes-test-with-chat-buffer
-       (setq hermes-chat--dashboard-client client
-             hermes-chat--dashboard-active-session-id "sid-old"
-             hermes-chat--dashboard-session-ready-p t)
-       (insert "/model gpt-5.6 --provider openai-codex")
-       (hermes-chat-send)
-       (should (equal (nreverse calls) '("sid-old")))
-       (should-not hermes-chat--command-owner)))))
-
-(ert-deftest hermes-chat-model-command-stale-confirmation-releases-owner ()
-  "A confirmation response for a replaced session cannot leave ownership stuck."
-  (let ((client (hermes-test--dashboard-client)) resolve prompted)
-    (cl-letf (((symbol-function 'hermes-dashboard-transport-config-set)
-               (lambda (_client _key _value &rest args)
-                 (setq resolve (plist-get args :resolve))))
+                            (confirm_message . "Expensive model")
+                            (confirm . "tok")))))
               ((symbol-function 'yes-or-no-p)
                (lambda (_prompt) (setq prompted t))))
       (hermes-test-with-chat-buffer
@@ -1926,10 +1932,177 @@ A gateway that sends no display still shows the rebuilt invocation."
              hermes-chat--dashboard-session-ready-p t)
        (insert "/model gpt-5.6 --provider openai-codex")
        (hermes-chat-send)
-       (setq hermes-chat--dashboard-active-session-id "sid-new")
-       (funcall resolve '((confirm_required . t)))
+       (should (equal (nreverse sessions) '("sid-old")))
        (should-not prompted)
        (should-not hermes-chat--command-owner)))))
+
+(ert-deftest hermes-chat-model-command-stale-confirmation-releases-owner ()
+  "A late answer for a replaced session prints nothing and leaves no owner."
+  (let ((client (hermes-test--dashboard-client)) sessions prompted)
+    (cl-letf (((symbol-function 'hermes-dashboard-transport-api-request-async)
+               (lambda (&rest _args)
+                 (hermes--promise-resolved
+                  '((exists . t) (runtime_revision . 7)
+                    (runtime_generation . 3)))))
+              ((symbol-function 'hermes-dashboard-transport-session-mutate)
+               (lambda (_client _operation _payload &rest args)
+                 (push (plist-get args :session-id) sessions)
+                 (setq hermes-chat--dashboard-active-session-id "sid-new")
+                 (funcall (plist-get args :resolve) '((model . "gpt-5.6")))))
+              ((symbol-function 'yes-or-no-p)
+               (lambda (_prompt) (setq prompted t))))
+      (hermes-test-with-chat-buffer
+       (setq hermes-chat--dashboard-client client
+             hermes-chat--dashboard-active-session-id "sid-old"
+             hermes-chat--dashboard-session-ready-p t)
+       (insert "/model gpt-5.6 --provider openai-codex")
+       (hermes-chat-send)
+       (should (equal (nreverse sessions) '("sid-old")))
+       (should-not prompted)
+       (should-not (string-match-p "Model set to" (buffer-string)))
+       (should-not hermes-chat--command-owner)))))
+
+(ert-deftest hermes-chat-model-command-reads-the-tui-flags ()
+  "The typed text is split as the TUI splits it, flags in either order."
+  (dolist (case '(("/model m1" ((model . "m1")))
+                  ("/model m1 --provider p1" ((model . "m1") (provider . "p1")))
+                  ("/model m1 --reasoning HIGH" ((model . "m1") (reasoning . "high")))
+                  ("/model m1 --reasoning low --provider p1"
+                   ((model . "m1") (provider . "p1") (reasoning . "low")))
+                  ("/model m1 --provider p1 --session"
+                   ((model . "m1") (provider . "p1")))
+                  ("/model reset" ((model . "reset")))))
+    (hermes-test-with-chat-buffer
+     (setq hermes-chat--dashboard-client (hermes-test--dashboard-client)
+           hermes-chat--dashboard-active-session-id "sid-active"
+           hermes-chat--dashboard-session-ready-p t)
+     (let (sent)
+       (cl-letf (((symbol-function 'hermes-dashboard-transport-api-request-async)
+                  (lambda (&rest _args)
+                    (hermes--promise-resolved
+                     '((exists . t) (runtime_revision . 7)
+                       (runtime_generation . 3)))))
+                 ((symbol-function 'hermes-dashboard-transport-session-mutate)
+                  (lambda (_client _operation payload &rest args)
+                    (setq sent payload)
+                    (funcall (plist-get args :resolve) '((model . "m1"))))))
+         (insert (car case))
+         (hermes-chat-send))
+       (should (equal sent (cadr case)))))))
+
+(ert-deftest hermes-chat-model-command-refuses-unknown-flags-like-the-tui ()
+  "An unknown flag or level prints the TUI's own line and sends nothing."
+  (dolist (case
+           '(("/model --bogus"
+              . "usage: /model <model> [--provider <provider>] [--session]")
+             ("/model m1 --bogus"
+              . "unsupported canonical model option: --bogus")
+             ("/model m1 --reasoning nope"
+              . "unsupported canonical model option: --reasoning")))
+    (hermes-test-with-chat-buffer
+     (setq hermes-chat--dashboard-client (hermes-test--dashboard-client)
+           hermes-chat--dashboard-active-session-id "sid-active"
+           hermes-chat--dashboard-session-ready-p t)
+     (cl-letf (((symbol-function 'hermes-dashboard-transport-session-mutate)
+                (lambda (&rest _args) (ert-fail "A usage error must send nothing")))
+               ((symbol-function 'hermes-dashboard-transport-config-set)
+                (lambda (&rest _args) (ert-fail "A usage error must send nothing"))))
+       (insert (car case))
+       (hermes-chat-send))
+     (should (string-match-p (regexp-quote (cdr case)) (buffer-string)))
+     (should-not hermes-chat--command-owner))))
+
+(ert-deftest hermes-chat-model-command-prints-the-backend-note-and-effort ()
+  "An applied answer prints the backend's note, else the model, then its effort."
+  (hermes-test-with-chat-buffer
+   (setq hermes-chat--dashboard-client (hermes-test--dashboard-client)
+         hermes-chat--dashboard-active-session-id "sid-active"
+         hermes-chat--dashboard-session-ready-p t)
+   (cl-letf (((symbol-function 'hermes-dashboard-transport-api-request-async)
+              (lambda (&rest _args)
+                (hermes--promise-resolved
+                 '((exists . t) (runtime_revision . 7)
+                   (runtime_generation . 3)))))
+             ((symbol-function 'hermes-dashboard-transport-session-mutate)
+              (lambda (_client _operation _payload &rest args)
+                (funcall (plist-get args :resolve)
+                         '((model . "m1") (effort . "high"))))))
+     (insert "/model m1 --reasoning high")
+     (hermes-chat-send))
+   (should (string-match-p "Model set to m1\nReasoning effort:  high"
+                           (buffer-string)))
+   (should (equal (plist-get hermes-chat--runtime-flags :reasoning-effort)
+                  "high")))
+  (hermes-test-with-chat-buffer
+   (setq hermes-chat--dashboard-client (hermes-test--dashboard-client)
+         hermes-chat--dashboard-active-session-id "sid-active"
+         hermes-chat--dashboard-session-ready-p t)
+   (cl-letf (((symbol-function 'hermes-dashboard-transport-api-request-async)
+              (lambda (&rest _args)
+                (hermes--promise-resolved
+                 '((exists . t) (runtime_revision . 7)
+                   (runtime_generation . 3)))))
+             ((symbol-function 'hermes-dashboard-transport-session-mutate)
+              (lambda (_client _operation _payload &rest args)
+                (funcall (plist-get args :resolve)
+                         '((status . "noop") (model . "default-model")
+                           (note . "Already the default"))))))
+     (insert "/model reset")
+     (hermes-chat-send))
+   (should (string-match-p "Already the default" (buffer-string)))
+   (should-not (string-match-p "Model set to" (buffer-string)))))
+
+(ert-deftest hermes-chat-model-command-during-a-turn-is-deferred ()
+  "During a running turn the pick is still sent, and the gateway defers it."
+  (let (sent)
+    (cl-letf (((symbol-function 'hermes-chat--active-turn-p) (lambda (&rest _) t))
+              ((symbol-function 'hermes-dashboard-transport-api-request-async)
+               (lambda (&rest _args)
+                 (hermes--promise-resolved
+                  '((exists . t) (runtime_revision . 7)
+                    (runtime_generation . 3)))))
+              ((symbol-function 'hermes-dashboard-transport-session-mutate)
+               (lambda (_client _operation _payload &rest args)
+                 (setq sent t)
+                 (funcall (plist-get args :resolve)
+                          '((status . "deferred") (model . "m1")
+                            (execution_generation . 4))))))
+      (hermes-test-with-chat-buffer
+       (setq hermes-chat--dashboard-client (hermes-test--dashboard-client)
+             hermes-chat--dashboard-active-session-id "sid-active"
+             hermes-chat--dashboard-session-ready-p t)
+       (insert "/model m1")
+       (hermes-chat-send)
+       (should sent)
+       (should (string-match-p "Model set to m1 (applies next turn)"
+                               (buffer-string)))
+       (should-not hermes-chat--model)
+       (should-not hermes-chat--command-owner)))))
+
+(ert-deftest hermes-chat-model-command-refresh-and-runtime-follow-the-tui ()
+  "`--refresh' opens the picker; `--runtime' is the backend's own handler."
+  (dolist (case '(("/model --refresh" picker)
+                  ("/model --runtime auto" "--runtime auto")
+                  ("/model --RUNTIME auto" "--RUNTIME auto")))
+    (hermes-test-with-chat-buffer
+     (let (picked exec)
+       (cl-letf (((symbol-function 'hermes-chat-switch-model)
+                  (lambda (&rest _args) (setq picked t)))
+                 ((symbol-function 'hermes-chat--dashboard-slash-exec)
+                  (lambda (name arg raw) (setq exec (list name arg raw))))
+                 ((symbol-function 'hermes-dashboard-transport-session-mutate)
+                  (lambda (&rest _args)
+                    (ert-fail "The TUI's two spellings send no mutation"))))
+         (insert (car case))
+         (hermes-chat-send))
+     (cond
+      ((eq (cadr case) 'picker)
+       (should picked)
+       (should-not exec))
+      (t
+       (should (equal exec (list "model" (cadr case)
+                                 (concat "model " (cadr case)))))
+       (should-not picked)))))))
 
 (ert-deftest hermes-chat-model-command-without-argument-keeps-picker ()
   "Bare `/model' opens the interactive model picker."
