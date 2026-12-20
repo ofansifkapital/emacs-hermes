@@ -298,7 +298,7 @@ reasoning.  Keep the activity neutral and use empty content only to clear it."
   "Return non-nil when EVENT should render a compact transcript entry.
 `session.info' feeds the header only, and `notification.clear' retracts a
 keyed notice without carrying text, so neither becomes an entry.  The
-gateway's post-`session.compress' ready bar-clear is also not a transcript
+gateway's post-compress ready bar-clear is also not a transcript
 line."
   (pcase (plist-get event :type)
     ('status (not (or (hermes-chat--session-info-event-p event)

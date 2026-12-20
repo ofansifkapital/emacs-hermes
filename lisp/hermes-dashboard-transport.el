@@ -1141,16 +1141,21 @@ without reporting teardown as a request failure."
       (format "Hermes dashboard request %s timed out"
               (plist-get request :method))))))
 
-(defun hermes-dashboard-transport--request-timeout (method)
-  "Return the request timeout for METHOD, or nil when disabled."
+(defun hermes-dashboard-transport--request-timeout (method params)
+  "Return the request timeout for METHOD with PARAMS, or nil when disabled.
+A prompt and a `session.mutate' whose operation is `compress' run through
+the model and wait at least 1800 seconds."
   (and hermes-dashboard-transport-request-timeout
-       (if (member method '("prompt.submit" "session.compress"))
+       (if (or (member method '("prompt.submit"))
+               (and (string-equal method "session.mutate")
+                    (consp params)
+                    (equal (cdr (assq 'operation params)) "compress")))
            (max 1800 hermes-dashboard-transport-request-timeout)
          hermes-dashboard-transport-request-timeout)))
 
-(defun hermes-dashboard-transport--arm-request-timer (client id method)
-  "Return a timeout timer for CLIENT's request ID and METHOD."
-  (and-let* ((timeout (hermes-dashboard-transport--request-timeout method)))
+(defun hermes-dashboard-transport--arm-request-timer (client id method params)
+  "Return a timeout timer for CLIENT's request ID, METHOD and PARAMS."
+  (and-let* ((timeout (hermes-dashboard-transport--request-timeout method params)))
     (run-at-time timeout nil
                  #'hermes-dashboard-transport--on-request-timeout
                  client id)))
@@ -1210,7 +1215,7 @@ id."
          (id (hermes-dashboard-transport--next-id client))
          (pending (hermes-dashboard-transport--ensure-pending client))
          (frame (hermes-dashboard-transport--jsonrpc-request id method params))
-         (timer (hermes-dashboard-transport--arm-request-timer client id method)))
+         (timer (hermes-dashboard-transport--arm-request-timer client id method params)))
     (puthash id (list :method method :resolve resolve :reject reject :timer timer
                       :structured-error hermes-dashboard-transport-request-structured-error
                       :owner hermes-dashboard-transport-request-owner
