@@ -5038,6 +5038,22 @@ This is the contract that replaces hand-mirroring every event name: an invented
       (should (equal (plist-get event :session-id) "sid-live"))
       (should (equal (plist-get event :status) "started"))
       (should (hermes-chat--active-status-p (plist-get event :status))))))
+(ert-deftest hermes-transport-dashboard-message-start-carries-display-card ()
+  "An automation claim's card rides its start as `:display-text', not as content."
+  (let ((events (hermes-test--dashboard-events
+                 '("message.start" . ((display_kind . "process_complete")
+                                      (display_text . "Background Process Finished: sh")
+                                      (text . "[IMPORTANT: the model's notice]")
+                                      (turn_id . "t2")))
+                 '("message.start" . ((turn_id . "t1"))))))
+    (let ((card (nth 0 events))
+          (plain (nth 1 events)))
+      (should (equal (plist-get card :display-text) "Background Process Finished: sh"))
+      (should-not (plist-get card :content))
+      (should (equal (plist-get card :status) "started"))
+      (should (hermes-chat--message-start-status-event-p card))
+      (should-not (plist-get plain :display-text))
+      (should (hermes-chat--message-start-status-event-p plain)))))
 
 (ert-deftest hermes-transport-dashboard-secret-list-tolerates-malformed ()
   "Secret collection filters strings and never aborts on a malformed slot."
