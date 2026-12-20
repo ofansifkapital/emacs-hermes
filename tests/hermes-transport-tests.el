@@ -5055,7 +5055,6 @@ This is the contract that replaces hand-mirroring every event name: an invented
       (should-not (plist-get plain :display-text))
       (should (hermes-chat--message-start-status-event-p plain)))))
 
-
 (ert-deftest hermes-transport-dashboard-secret-list-tolerates-malformed ()
   "Secret collection filters strings and never aborts on a malformed slot."
   (should (equal '("a" "b")
