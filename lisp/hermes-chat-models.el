@@ -27,7 +27,8 @@
 ;; 1.0.x, `config.set' on older backends) with its expensive-model
 ;; confirmation loop, and API-key provider connect.  Part of the one
 ;; logical chat module (see the require note in `hermes-chat.el'); it
-;; preserves the existing `hermes-chat--*' symbols.
+;; preserves the existing `hermes-chat--*' symbols.  The core that sends
+;; every `session.mutate' change of a session lives here too.
 
 ;;; Code:
 
@@ -343,66 +344,100 @@ CONFIRM acknowledges a pricier model; RESOLVE and REJECT settle it."
    :session-id session-id :confirm-expensive-model confirm
    :resolve resolve :reject reject))
 
+(defun hermes-chat--mutation-snapshot-path (session-id)
+  "Return the REST path of SESSION-ID's mutation snapshot."
+  (concat "/api/sessions/"
+          (url-hexify-string session-id)
+          "/mutation-snapshot"))
+
+(defun hermes-chat--mutation-snapshot-p (snapshot)
+  "Return non-nil when SNAPSHOT carries both of its fence numbers."
+  (and (equal (hermes-transport--get snapshot 'exists) t)
+       (integerp (hermes-transport--get snapshot 'runtime_revision))
+       (integerp (hermes-transport--get snapshot 'runtime_generation))))
+
+(defun hermes-chat--send-session-mutation
+    (client session-id operation payload snapshot resolve reject)
+  "Send CLIENT's OPERATION on SESSION-ID with PAYLOAD, fenced by SNAPSHOT.
+SNAPSHOT is a mutation snapshot carrying the revision and the generation
+the change was prepared against.  RESOLVE receives the backend's result;
+REJECT receives its message."
+  (hermes-dashboard-transport-session-mutate
+   client operation
+   ;; A nil payload would be dropped from the frame; the backend demands
+   ;; the key, so a change without fields travels as an empty object.
+   (or payload (make-hash-table :test #'equal))
+   :session-id session-id
+   :request-id (md5 (format "%s:%s:%s:%s"
+                            (emacs-pid) (current-time) (random)
+                            operation))
+   :expected-revision
+   (hermes-transport--get snapshot 'runtime_revision)
+   :expected-generation
+   (hermes-transport--get snapshot 'runtime_generation)
+   :resolve resolve :reject reject))
+
+(defun hermes-chat--mutate-session
+    (client session-id operation payload resolve reject)
+  "Change CLIENT's SESSION-ID through `session.mutate'.
+OPERATION names the change and PAYLOAD carries its fields.  A fresh read
+of the session's mutation snapshot fences the request.  RESOLVE receives
+the backend's result.  REJECT receives a message: the read's reason when
+the snapshot could not be read, a fixed sentence when it lacks a fence
+number, else the backend's refusal."
+  (hermes--promise-then
+   (hermes-dashboard-transport-api-request-async
+    "GET" (hermes-chat--mutation-snapshot-path session-id)
+    :client client)
+   (lambda (snapshot)
+     (if (not (hermes-chat--mutation-snapshot-p snapshot))
+         (funcall reject "Session mutation snapshot unavailable")
+       (hermes-chat--send-session-mutation
+        client session-id operation payload snapshot resolve reject)))
+   reject))
+
+(defun hermes-chat--model-mutation-payload (candidate confirm)
+  "Return the `model' mutation payload for CANDIDATE.
+CONFIRM, a string, is the owner's token after an accepted guarded
+target."
+  (append `((model . ,(plist-get candidate :model)))
+          (and (plist-get candidate :provider)
+               `((provider . ,(plist-get candidate :provider))))
+          (and (stringp confirm) `((confirm . ,confirm)))))
+
 (defun hermes-chat--send-model-mutation
     (client session-id candidate confirm snapshot resolve reject)
   "Send CLIENT's model mutation for SESSION-ID, fenced by SNAPSHOT.
 CANDIDATE is the model plist; CONFIRM, a string, is the owner's token
 after an accepted guarded target.  RESOLVE and REJECT settle it.  A
 backend without the method falls back to `config.set'."
-  (let ((payload
-         (append `((model . ,(plist-get candidate :model)))
-                 (and (plist-get candidate :provider)
-                      `((provider
-                         . ,(plist-get candidate :provider))))
-                 (and (stringp confirm)
-                      `((confirm . ,confirm))))))
-    (hermes-dashboard-transport-session-mutate
-     client "model" payload
-     :session-id session-id
-     :request-id (md5 (format "%s:%s:%s:model"
-                              (emacs-pid) (current-time) (random)))
-     :expected-revision
-     (hermes-transport--get snapshot 'runtime_revision)
-     :expected-generation
-     (hermes-transport--get snapshot 'runtime_generation)
-     :resolve resolve
-     :reject (lambda (message)
-               (if (eql (get-text-property 0 'hermes-rpc-code
-                                           message)
-                        -32601)
-                   (hermes-chat--set-model-legacy
-                    client session-id candidate confirm
-                    resolve reject)
-                 (funcall reject message))))))
+  (hermes-chat--send-session-mutation
+   client session-id "model"
+   (hermes-chat--model-mutation-payload candidate confirm)
+   snapshot resolve
+   (lambda (message)
+     (if (eql (get-text-property 0 'hermes-rpc-code message) -32601)
+         (hermes-chat--set-model-legacy
+          client session-id candidate confirm resolve reject)
+       (funcall reject message)))))
 
 (defun hermes-chat--mutate-model
     (client session-id candidate confirm resolve reject)
   "Switch the model of CLIENT's SESSION-ID to CANDIDATE.
 CONFIRM is the owner's confirmation token; RESOLVE and REJECT settle
 the switch."
-  (let ((path (concat "/api/sessions/"
-                      (url-hexify-string session-id)
-                      "/mutation-snapshot")))
-    (hermes--promise-then
-     (hermes-dashboard-transport-api-request-async
-      "GET" path :client client)
-     (lambda (snapshot)
-       (if (not (and (equal (hermes-transport--get
-                            snapshot 'exists)
-                            t)
-                     (integerp (hermes-transport--get
-                                snapshot 'runtime_revision))
-                     (integerp (hermes-transport--get
-                                snapshot 'runtime_generation))))
-           (funcall reject "Session mutation snapshot unavailable")
-         (hermes-chat--send-model-mutation
-          client session-id candidate confirm snapshot resolve
-          reject)))
-     (lambda (reason)
-       (if (hermes-chat--snapshot-missing-p reason path)
+  (let ((path (hermes-chat--mutation-snapshot-path session-id)))
+    (hermes-chat--mutate-session
+     client session-id "model"
+     (hermes-chat--model-mutation-payload candidate confirm)
+     resolve
+     (lambda (message)
+       (if (or (hermes-chat--snapshot-missing-p message path)
+               (eql (get-text-property 0 'hermes-rpc-code message)
+                    -32601))
            (hermes-chat--set-model-legacy
             client session-id candidate confirm resolve reject)
-         (funcall reject reason))))))
+         (funcall reject message))))))
 
 (cl-defun hermes-chat--dashboard-switch-model
     (client key value &key session-id confirm-expensive-model candidate
