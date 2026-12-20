@@ -2057,10 +2057,11 @@ or deletes the child already persisted by the backend."
           (when (child-current-p) (kill-buffer child)))))))
 
 (defun hermes-chat-branch (&optional name)
-  "Branch the attached conversation, optionally assigning NAME to the child.
-Open the returned child with authoritative history; retain the parent and its
-draft.  An uncertain failure may have created a backend child: inspect sessions
-before retrying.  Never invoke a slash worker or automatically replay a branch."
+  "Branch the attached conversation, optionally titling the child NAME.
+Open the returned child with authoritative history; retain the parent and
+its draft.  An uncertain failure may have created a backend child: inspect
+sessions before retrying.  Never invoke a slash worker or automatically
+replay a branch."
   (interactive nil hermes-chat-mode)
   (hermes-chat--ensure-submit-allowed)
   (when (hermes-chat--active-turn-p)
@@ -2070,7 +2071,8 @@ before retrying.  Never invoke a slash worker or automatically replay a branch."
   (let* ((buffer (current-buffer))
          (client hermes-chat--dashboard-client)
          (connection (hermes-dashboard-transport-client-generation client))
-         (parent hermes-chat--session-id)
+         (session hermes-chat--dashboard-active-session-id)
+         (title (hermes-transport--non-empty-string name))
          (input (hermes-chat-input-string))
          (tick (buffer-chars-modified-tick))
          (owner (hermes-chat--command-start))
@@ -2078,37 +2080,39 @@ before retrying.  Never invoke a slash worker or automatically replay a branch."
     (cl-labels
         ((current-p ()
            (and (hermes-chat--command-context-current-p context)
-                (= connection (hermes-dashboard-transport-client-generation client))))
+                (= connection
+                   (hermes-dashboard-transport-client-generation client))))
          (failed (message)
            (hermes-chat--in-buffer buffer
              (hermes-chat--command-finish
               context (lambda ()
                         (hermes-chat--command-error
-                         (concat message "; child may exist; inspect sessions before retrying")))))))
-      (condition-case err
-          (hermes-dashboard-transport-session-branch
-           client :session-id (plist-get context :session-id)
-           :name (hermes-transport--non-empty-string name)
-           :reject #'failed
-           :resolve
-           (lambda (result)
-             (hermes-chat--in-buffer buffer
-               (if (not (current-p))
-                   (hermes-chat--command-stop owner)
-                 (condition-case err
-                     (progn
-                       (unless (and (hermes-chat--branch-receipt-p result parent)
-                                    (not (equal (hermes-transport--get result 'session_id)
-                                                (plist-get context :session-id))))
-                         (error "Malformed branch receipt"))
-                       (let ((child (hermes-chat--adopt-branch client result #'current-p)))
-                         (hermes-chat--command-stop owner)
-                         (when (and (= tick (buffer-chars-modified-tick))
-                                    (equal (car (hermes-chat--parse-slash input)) "branch"))
-                           (hermes-chat--delete-input-tail))
-                         (pop-to-buffer-same-window child)))
-                   ((error quit) (failed (error-message-string err))))))))
-        ((error quit) (failed (error-message-string err)))))))
+                         (concat message
+                                 "; child may exist; inspect sessions before retrying"))))))
+         (adopted (child)
+          (hermes-chat--in-buffer buffer
+            (if (not (current-p))
+                (hermes-chat--command-stop owner)
+              (condition-case err
+                  (progn
+                    (unless (and (stringp child) (not (string-empty-p child))
+                                 (not (equal child session)))
+                      (error "Malformed branch receipt"))
+                    (hermes-chat-resume-session
+                     child nil hermes-chat--profile hermes-instance)
+                    ;; The resume selects the child; finish in the parent.
+                    (hermes-chat--in-buffer buffer
+                      (hermes-chat--command-stop owner)
+                      (when (and (= tick (buffer-chars-modified-tick))
+                                 (equal (car (hermes-chat--parse-slash input))
+                                        "branch"))
+                        (hermes-chat--delete-input-tail))))
+                ((error quit) (failed (error-message-string err))))))))
+      (hermes-chat--mutate-session
+       client session "branch" (and title `((title . ,title)))
+       (lambda (result)
+         (adopted (hermes-transport--get result 'branched_session_id)))
+       #'failed))))
 
 (defun hermes-chat--project-workspace (root instance start-mode)
   "Return project ROOT as a gateway cwd when INSTANCE shares this filesystem.
