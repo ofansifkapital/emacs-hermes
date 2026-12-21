@@ -3,7 +3,7 @@
 ;; Copyright (C) 2026 Thanos Apollo
 
 ;; Author: Thanos Apollo <public@thanosapollo.org>
-;; Maintainer: Yurii Tovarnov <jurystepanovich@gmail.com>
+;; Maintainer: ofansifkapital <ofansifkapital@users.noreply.github.com>
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:

@@ -2,7 +2,7 @@
 
 ;; Copyright (C) 2026  Thanos Apollo
 ;; Author: Thanos Apollo <public@thanosapollo.org>
-;; Maintainer: Yurii Tovarnov <jurystepanovich@gmail.com>
+;; Maintainer: ofansifkapital <ofansifkapital@users.noreply.github.com>
 ;; Assisted-by: Hermes:MoA
 ;; Keywords: tools, convenience
 

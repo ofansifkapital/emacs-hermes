@@ -25,7 +25,9 @@ An Emacs front-end for Hermes Agent, driven over the dashboard/TUI gateway.
 
 * Installation
 
-Hermes Agent with dashboard/TUI gateway support is required.
+Hermes Agent 1.0 or later is required: the client speaks the Hermes 1.0 wire.
+Connect model providers with the Hermes CLI (=hermes setup= or =hermes auth=);
+the client does not set up providers itself.
   - See the [[https://hermes-agent.nousresearch.com/docs/getting-started/quickstart][Hermes Agent quickstart]] for installation and initial setup.
 
 ** NonGNU ELPA
@@ -38,7 +40,7 @@ Install it with =M-x package-install RET hermes=.
 
 #+begin_src emacs-lisp
   (use-package hermes
-    :vc (:url "https://github.com/yurii-tov/emacs-hermes.git" :lisp-dir "lisp")
+    :vc (:url "https://github.com/ofansifkapital/emacs-hermes.git" :lisp-dir "lisp")
     :custom (hermes-dashboard-transport-url "http://127.0.0.1:9119"))
 #+end_src
 
@@ -140,8 +142,8 @@ Hermes commands declare their buffer contexts for native =M-x= completion.
 To filter completion candidates by context, set
 =read-extended-command-predicate= to =command-completion-default-include-p=.
 Hermes leaves this user option unchanged; with =nil=, all commands remain
-listed.  Dashboard, chat, browser-opening and setup entry points stay
-available globally.  Context filtering does not change key bindings or
+listed.  Dashboard, chat and browser-opening entry points stay available
+globally.  Context filtering does not change key bindings or
 prevent direct invocation; commands retain their existing runtime checks.
 
 Point =hermes-dashboard-transport-url= at your running dashboard:
@@ -574,8 +576,9 @@ needs credentials names them; enter those in Hermes Desktop.
 Pending operations are restored from =session.resume= after reconnecting a
 running chat.  Operation sequence numbers reject older updates.  Connector
 credentials are neither collected nor persisted by the client.  This feature
-requires the backend connector service; provider OAuth, MCP setup, and the
-account/catalog/policy browsers are separate features.
+requires the backend connector service.  MCP setup and its catalog are separate
+features, and model providers are connected with =hermes setup= or
+=hermes auth=, not here.
 
 ** Hosted Group Chats
 
