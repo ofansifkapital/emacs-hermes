@@ -217,9 +217,9 @@ dependencies and run code on the backend.  It targets that dashboard's
 launch-profile home, not a profile selected in another view or chat.
 
 Catalog installation resolves the entry again on the backend.  The displayed
-pin is informational: Hermes Agent 0.21.4 does not honor =ref= for catalog
-installs, so Emacs does not send an override.  Check the returned =Installed
-SHA= in details after installation.  Emacs reads back both the catalog and
+pin is informational: Emacs sends no =ref= override, and the backend installs
+the entry at the pin it resolves then.  Check the returned =Installed SHA= in
+details after installation.  Emacs reads back both the catalog and
 installed inventory; it does not force replacement or automatically enable
 the plugin.  Existing enablement can persist.  Configured state is not proof
 of runtime activation.
@@ -240,7 +240,7 @@ row, then =e= to edit
 individual fields and =k= to choose Preserve, Replace or Clear for the API key.
 Keys use masked input, never minibuffer history or list text.  Preserve omits
 the key from Save; only Clear sends an empty key.  Stored keys are not fetched.
-Replace refuses values that would become empty under Hermes Agent 0.21.4
+Replace refuses values that would become empty under the backend's key
 storage: boundary whitespace is stripped, then CR/LF and non-ASCII characters
 are removed.  Refusal retains the previous key policy and draft.  Accepted
 keys are sent literally, but backend storage can still change them; saved
@@ -270,13 +270,14 @@ reconciles state, including after a failed or uncertain write; writes are
 never automatically retried.  =?= shows actions in either view.
 
 Legacy/direct-config rows remain read-only.  Stored IDs such as =has.dot=,
-=-edge= and =edge_= support Activate/Delete and are sent unchanged.  Hermes
-Agent 0.21.4 can leave the active-model mirror attached for IDs containing
-ASCII spaces (for example =Mixed endpoint=) or beginning with =custom:=
-(case-insensitive).  Boundary whitespace can select a different stored key;
-slash-containing IDs and the whole IDs =.= and =..= are not addressable by
-this route.  Activate/Delete refuse those hazards before confirmation.  The
-client does not rename IDs or repair backend configuration silently.
+=-edge= and =edge_= support Activate/Delete and are sent unchanged.
+Activate/Delete refuse, before confirmation, IDs containing ASCII spaces (for
+example =Mixed endpoint=) or beginning with =custom:= (case-insensitive):
+older backends could leave the active-model mirror attached to them.  They
+also refuse IDs with boundary whitespace, which can select a different stored
+key, and slash-containing IDs and the whole IDs =.= and =..=, which this route
+cannot address.  The client does not rename IDs or repair backend
+configuration silently.
 
 ** Gateway restart handoff
 
@@ -370,12 +371,11 @@ progress; response size is checked only after HTTP retrieval.
 Audio captures an absolute, local =temporary-file-directory= before consent.
 Later changes to that option cannot redirect recording or playback.  Handler-managed
 scratch is refused, including when a file-name handler appears while waiting.
-Backend audio providers must be configured separately.  These relays require
-Hermes Agent 0.21.4 or a compatible API.
+Backend audio providers must be configured separately.
 
 ** Browser-vault prompts
 
-Hermes Agent 0.21.4 browser-vault requests use native minibuffers: masked
+Hermes Agent browser-vault requests use native minibuffers: masked
 password-manager unlock, save-login password and verification code readers,
 plus an identifier reader without input history.  Use =C-c C-a= to answer a
 pending request.  Each reader shows the owning backend endpoint and the
