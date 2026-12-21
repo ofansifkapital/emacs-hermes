@@ -112,7 +112,7 @@
    (should-error (hermes-chat-rename "   ") :type 'user-error)))
 
 (ert-deftest hermes-chat-rename-pushes-server-title-when-attached ()
-  "An attached session pushes `session.title' with the live session id."
+  "An attached session renames through `session.mutate' on the live session id."
   (cl-letf (((symbol-function 'current-time)
              (lambda () (encode-time 45 30 18 7 8 2026 t))))
     (hermes-test-with-chat-buffer
@@ -120,10 +120,13 @@
      (let (sent)
        (cl-letf (((symbol-function 'hermes-chat--dashboard-session-attached-p)
                   (lambda () t))
-                 ((symbol-function 'hermes-dashboard-transport-session-title)
-                  (lambda (_client &rest args) (setq sent args))))
+                 ((symbol-function 'hermes-chat--mutate-session)
+                  (lambda (_client session-id operation payload &rest _)
+                    (setq sent (list :session-id session-id :operation operation
+                                     :title (alist-get 'title payload))))))
          (hermes-chat-rename "Renamed"))
        (should (equal (plist-get sent :session-id) "sid-1"))
+       (should (equal (plist-get sent :operation) "rename"))
        (should (equal (plist-get sent :title)
                       "Renamed--20260807T183045.000000Z--emacs"))))))
 
@@ -182,8 +185,10 @@
                       minibuffer-setup-hook)))
           (cl-letf (((symbol-function 'hermes-chat--dashboard-client-live-p)
                      (lambda (_client) t))
-                    ((symbol-function 'hermes-dashboard-transport-session-title)
-                     (lambda (_client &rest args) (setq sent args))))
+                    ((symbol-function 'hermes-chat--mutate-session)
+                     (lambda (_client session-id operation payload &rest _)
+                    (setq sent (list :session-id session-id :operation operation
+                                     :title (alist-get 'title payload))))))
             (unwind-protect
                 (progn
                   (should (equal
@@ -218,8 +223,10 @@
             (undo (copy-tree buffer-undo-list)) sent)
         (cl-letf (((symbol-function 'hermes-chat--dashboard-session-attached-p)
                    (lambda () t))
-                  ((symbol-function 'hermes-dashboard-transport-session-title)
-                   (lambda (_client &rest args) (setq sent args))))
+                  ((symbol-function 'hermes-chat--mutate-session)
+                   (lambda (_client session-id operation payload &rest _)
+                    (setq sent (list :session-id session-id :operation operation
+                                     :title (alist-get 'title payload))))))
           (unwind-protect
               (progn
                 (execute-kbd-macro (kbd "C-c C-o S R r e n a m e d RET"))
@@ -255,7 +262,7 @@
       (let ((before (buffer-string)) (position (point))
             (undo (copy-tree buffer-undo-list)) (owner (current-buffer))
             (noninteractive nil) sent)
-        (cl-letf (((symbol-function 'hermes-dashboard-transport-session-title)
+        (cl-letf (((symbol-function 'hermes-chat--mutate-session)
                    (lambda (&rest _) (setq sent t))))
           (unwind-protect
               (progn
@@ -806,10 +813,10 @@
                           '((session_id . "sid-active")))))
               ((symbol-function 'hermes-dashboard-transport-prompt-submit)
                (lambda (_c _t &rest _a) nil))
-              ((symbol-function 'hermes-dashboard-transport-session-title-fetch)
+              ((symbol-function 'hermes-dashboard-transport-session-info)
                (lambda (_c &rest args)
                  (funcall (plist-get args :resolve) '((title . "Auto Title")))))
-              ((symbol-function 'hermes-dashboard-transport-session-title)
+              ((symbol-function 'hermes-chat--mutate-session)
                (lambda (&rest _a) (setq pushes (1+ pushes)))))
       (let ((hermes-transport-send-function #'hermes-transport-send))
         (hermes-test-with-chat-buffer
@@ -828,7 +835,7 @@
   (let ((called nil))
     (cl-letf (((symbol-function 'hermes-chat--dashboard-session-attached-p)
                (lambda () t))
-              ((symbol-function 'hermes-dashboard-transport-session-title-fetch)
+              ((symbol-function 'hermes-dashboard-transport-session-info)
                (lambda (&rest _) (error "the RPC wrapper must not be called"))))
       (let ((hermes-chat--fetch-session-title-function
              (lambda (client session-id resolve)
@@ -849,9 +856,9 @@
                (lambda () (encode-time 45 30 18 7 8 2026 t)))
               ((symbol-function 'hermes-chat--dashboard-session-attached-p)
                (lambda () t))
-              ((symbol-function 'hermes-dashboard-transport-session-title)
+              ((symbol-function 'hermes-chat--mutate-session)
                (lambda (&rest _a) nil))
-              ((symbol-function 'hermes-dashboard-transport-session-title-fetch)
+              ((symbol-function 'hermes-dashboard-transport-session-info)
                (lambda (&rest _a) (setq fetches (1+ fetches)))))
       (hermes-test-with-chat-buffer
        (setq hermes-chat--dashboard-active-session-id "sid")

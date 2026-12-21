@@ -448,23 +448,23 @@ background/tool processes; it does not interrupt the current model turn -- use
   "Set CLIENT's SESSION-ID title to TITLE via `session.title'.
 RESOLVE and REJECT receive the asynchronous result or error.  The gateway
 resolves the session from the live SESSION-ID and may reply with a pending
-title when the session row does not exist yet."
+title when the session row does not exist yet.  No Hermes 1.0 gateway
+serves it; a rename goes through `session.mutate'."
   :keys (title) :session t)
 
 (hermes-dashboard-transport-define-rpc
     hermes-dashboard-transport-session-title-fetch "session.title"
   "Fetch CLIENT's current SESSION-ID title via `session.title' without setting it.
 Omitting the title makes the gateway return the stored or auto-generated title.
-RESOLVE and REJECT receive the asynchronous result or error."
+RESOLVE and REJECT receive the asynchronous result or error.  No Hermes 1.0
+gateway serves it; the title is read from `session.info'."
   :session t)
 
 (hermes-dashboard-transport-define-rpc
     hermes-dashboard-transport-session-info "session.info"
   "Fetch CLIENT's SESSION-ID record via `session.info'.
 RESOLVE and REJECT receive the asynchronous result or error.  The Hermes 1.0
-gateway serves this method and carries the stored `title' in the result; it
-does not serve `session.title', and older in-process dashboards serve only
-that one, so callers try each in turn."
+gateway serves this method and carries the stored `title' in the result."
   :session t)
 
 (hermes-dashboard-transport-define-rpc
