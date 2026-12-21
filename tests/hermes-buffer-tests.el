@@ -325,41 +325,6 @@ NO-FILE leaves it as an ordinary buffer rather than a visited file."
             (should (equal snapshot
                            (hermes-buffer-test--view-snapshot collision)))))))))
 
-(ert-deftest hermes-buffer-dashboard-auth-requires-current-claim ()
-  "Late authentication cannot publish into a retired view or its successor."
-  (dolist (detach '(nil t))
-    (hermes-buffer-test--with-wire
-      (cl-letf (((symbol-function 'hermes-dashboard--warm-profile-cache) #'ignore)
-                ((symbol-function 'keymap-popup) #'ignore))
-        (call-interactively #'hermes)
-        (hermes-dashboard--provider-auth-changed)
-        (should (equal (caar rpc) "setup.runtime_check"))
-        (let ((retired (current-buffer))
-              (resolve (nth 2 (car rpc))))
-          (set-visited-file-name
-           (expand-file-name "dashboard-draft" temporary-file-directory) t)
-          (when detach (set-visited-file-name nil t))
-          (hermes-buffer-test--draft)
-          (let ((snapshot (hermes-buffer-test--view-snapshot retired)))
-            (call-interactively #'hermes)
-            (let* ((successor (current-buffer))
-                   (successor-snapshot (hermes-buffer-test--view-snapshot successor)))
-              (should-not (eq successor retired))
-              (funcall resolve '((ok . nil)))
-              (should (equal snapshot
-                             (hermes-buffer-test--view-snapshot retired)))
-              (should (equal successor-snapshot
-                             (hermes-buffer-test--view-snapshot successor)))
-              (should-not hermes-dashboard--needs-onboarding)
-              ;; The successor's own real auth-change path still renders.
-              (hermes-dashboard--provider-auth-changed)
-              (funcall (nth 2 (car rpc)) '((ok . nil)))
-              (should (string-match-p "Connect a provider" (buffer-string)))
-              (should (equal snapshot
-                             (hermes-buffer-test--view-snapshot retired)))
-              (call-interactively #'hermes)
-              (should (eq successor (current-buffer))))))))))
-
 (ert-deftest hermes-buffer-retired-cron-resize-preserves-draft ()
   (dolist (detach '(t nil))
     (hermes-buffer-test--with-wire

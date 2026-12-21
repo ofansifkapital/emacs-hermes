@@ -55,7 +55,6 @@
 (require 'hermes-command-palette)
 (require 'hermes-browser)
 (autoload 'hermes-files "hermes-files" nil t)
-(require 'hermes-onboarding)
 (require 'hermes-endpoints)
 
 (defgroup hermes nil
@@ -120,10 +119,6 @@ arrives."
 
 (defvar-local hermes-dashboard--nodes nil
   "Hash table mapping dashboard node ids to EWOC nodes.")
-
-(defvar-local hermes-dashboard--needs-onboarding nil
-  "Non-nil when the gateway reports no usable provider credentials.
-Set by `hermes-dashboard--check-auth' to surface a provider-onboarding card.")
 
 (defvar-local hermes-dashboard--auth-request-token nil
   "Identity of the newest credential check for this dashboard buffer.")
@@ -517,21 +512,9 @@ Set by `hermes-dashboard--check-auth' to surface a provider-onboarding card.")
   "Return live Hermes chat buffers in `buffer-list' order."
   (seq-filter #'hermes-dashboard--chat-buffer-p (buffer-list)))
 
-(defun hermes-dashboard--onboarding-node ()
-  "Return the provider-onboarding action node."
-  (list :id "action:onboarding"
-        :kind 'action
-        :key "e"
-        :title "Connect a provider"
-        :subtitle "No usable provider credentials -- paste an API key to connect"
-        :action #'hermes-onboarding-connect-provider))
-
 (defun hermes-dashboard--action-nodes ()
-  "Return static action nodes for the dashboard.
-The onboarding node leads when `hermes-dashboard--needs-onboarding' is set."
+  "Return static action nodes for the dashboard."
   (append
-   (and hermes-dashboard--needs-onboarding
-        (list (hermes-dashboard--onboarding-node)))
    (list (list :id "action:chat"
                :kind 'action
                :key "c"
@@ -546,10 +529,10 @@ The onboarding node leads when `hermes-dashboard--needs-onboarding' is set."
                :action #'hermes-chat-resume-session))))
 
 (defun hermes-dashboard--check-auth (&optional force)
-  "Surface an onboarding card when a live connection reports no usable provider.
+  "Say so when a live connection reports no usable provider.
 Only runs against an existing live chat client -- it never spawns a transient
 connection just to check, so opening the dashboard stays passive.  FORCE allows
-an authentication-change callback to use a transient client.  Branches on the
+a caller to use a transient client.  Branches on the
 result `ok' flag because `setup.runtime_check' reports a credential failure as
 `ok' nil, not a JSON-RPC error."
   (when (and (hermes-instance-context)
@@ -566,14 +549,10 @@ result `ok' flag because `setup.runtime_check' reports a credential failure as
                                 'hermes-dashboard-mode))
                     (eq token
                         (buffer-local-value
-                         'hermes-dashboard--auth-request-token buffer)))
-           (with-current-buffer buffer
-             (let ((needs-onboarding
-                    (not (eq (hermes-transport--get result 'ok) t))))
-               (unless (eq needs-onboarding
-                           hermes-dashboard--needs-onboarding)
-                 (setq hermes-dashboard--needs-onboarding needs-onboarding)
-                 (hermes-dashboard-refresh))))))))))
+                         'hermes-dashboard--auth-request-token buffer))
+                    (not (eq (hermes-transport--get result 'ok) t)))
+           (message "Hermes: no usable provider credentials; %s"
+                    "run `hermes setup' or `hermes auth'")))))))
 
 (defun hermes-dashboard--warm-profile-cache ()
   "Warm the profile cache that feeds the chat picker, unless already fresh.
@@ -896,16 +875,6 @@ client and session, and the durable session stays resumable."
         (when (derived-mode-p 'hermes-dashboard-mode)
           (hermes-dashboard-refresh))))))
 
-(defun hermes-dashboard--provider-auth-changed ()
-  "Refresh dashboard state after changing provider authentication."
-  (when-let* ((buffer (hermes-buffer--find hermes-dashboard-buffer-name
-                                           'hermes-dashboard-mode)))
-    (when (buffer-live-p buffer)
-      (with-current-buffer buffer
-        (when (derived-mode-p 'hermes-dashboard-mode)
-          (hermes-dashboard-refresh)
-          (hermes-dashboard--check-auth t))))))
-
 (defun hermes-dashboard--schedule-refresh ()
   "Schedule a debounced refresh of the Hermes dashboard."
   (when (timerp hermes-dashboard--refresh-timer)
@@ -981,8 +950,6 @@ client and session, and the durable session stays resumable."
 
 (hermes-chat-register-state-change-function
  #'hermes-dashboard--schedule-refresh)
-(hermes-onboarding-set-auth-changed-function
- #'hermes-dashboard--provider-auth-changed)
 
 (defun hermes--managed-buffer-p (buffer)
   "Return non-nil if BUFFER is still explicitly owned by Hermes."

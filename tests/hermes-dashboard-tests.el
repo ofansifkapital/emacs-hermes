@@ -424,11 +424,18 @@
 ;; W0 proves the invocation contract that the observation owner will use.
 (defvar hermes-dashboard-transport-request-lossless-result)
 
+(cl-defun hermes-test--delegation-status (client &key resolve reject)
+  "Send a bare `delegation.status' request on CLIENT.
+The wrapper is gone; the method stays served, and these tests pin the
+transport's lossless-result handling of it."
+  (hermes-dashboard-transport-request client "delegation.status" nil
+                                      resolve reject))
+
 (defun hermes-test--inventory-request (client &rest callbacks)
   "Request CLIENT inventory with finite deadline and lossless CALLBACKS."
   (let ((hermes-dashboard-transport-request-timeout 10)
         (hermes-dashboard-transport-request-lossless-result t))
-    (apply #'hermes-dashboard-transport-delegation-status client callbacks)))
+    (apply #'hermes-test--delegation-status client callbacks)))
 
 (ert-deftest hermes-dashboard-w0-wire-fidelity-and-legacy ()
   "Opt-in survives registration; concurrent legacy results keep their shape."
@@ -448,12 +455,12 @@
               (lambda (event) (push event events)))
         (let* ((id (let ((hermes-dashboard-transport-request-lossless-result t))
                      (if (equal method "delegation.status")
-                         (hermes-dashboard-transport-delegation-status
+                         (hermes-test--delegation-status
                           client :resolve (lambda (value) (setq result value)))
                        (hermes-dashboard-transport-process-list
                         client :session-id "runtime"
                         :resolve (lambda (value) (setq result value))))))
-               (old (hermes-dashboard-transport-delegation-status
+               (old (hermes-test--delegation-status
                      client :resolve (lambda (value) (setq legacy value)))))
           (hermes-dashboard-transport--handle-frame
            client (format "{\"jsonrpc\":\"2.0\",\"id\":%S,\"result\":%s}" id wire))
@@ -544,7 +551,7 @@
       (setf (hermes-dashboard-transport-client-callback client)
             (lambda (event) (push event events)))
       (let ((id (let ((hermes-dashboard-transport-request-lossless-result t))
-                  (hermes-dashboard-transport-delegation-status
+                  (hermes-test--delegation-status
                    client :resolve (lambda (_) (setq resolves t))
                    :reject (lambda (message) (push message rejects))))))
         (cond

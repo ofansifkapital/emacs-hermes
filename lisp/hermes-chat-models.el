@@ -522,26 +522,15 @@ CONTEXT guards a late answer for the chat that asked."
                    (and effort (format "\nReasoning effort:  %s" effort)))
            'ready)))))))
 
-(defun hermes-chat--apply-selected-model
-    (buffer client candidate provider context)
-  "Apply CANDIDATE to BUFFER via CLIENT after PROVIDER authentication.
-Retain CONTEXT through API-key completion so stale choices stay inert."
-  (let ((auth-type (hermes-transport--scalar-string
-                    (hermes-transport--get provider 'auth_type))))
-    (cond
-     ((plist-get candidate :authenticated)
-      (hermes-chat--apply-model buffer client candidate nil context))
-     ((equal auth-type "api_key")
-      (hermes-chat--connect-provider-candidate
-       buffer client provider
-       (lambda ()
-         (hermes-chat--apply-model buffer client candidate nil context))
-       context))
-     (t
-      (message
-       "Hermes: %s requires %s authentication; authenticate it before switching models"
-       (hermes-chat--model-provider-label provider)
-       (if (equal auth-type "oauth") "OAuth" (or auth-type "external")))))))
+(defun hermes-chat--apply-selected-model (buffer client candidate context)
+  "Apply CANDIDATE to BUFFER via CLIENT when its provider is connected.
+Retain CONTEXT so stale choices stay inert.  A model whose provider has no
+credentials is reported as unavailable and nothing is sent."
+  (if (plist-get candidate :authenticated)
+      (hermes-chat--apply-model buffer client candidate nil context)
+    (message
+     "Hermes: %s is not connected; connect it with `hermes auth' or `hermes setup' before switching models"
+     (plist-get candidate :provider-label))))
 
 (defun hermes-chat--model-picker-current (candidates result)
   "Return the value in CANDIDATES naming this chat's current model.
@@ -579,14 +568,12 @@ the catalogue RESULT's reported provider when it names the same model."
                             (hermes-chat--model-picker-current candidates result)))
                  (candidate (cdr (hermes-chat--read-model-candidate
                                   prompt candidates current)))
-                 (provider (and candidate
-                                (hermes-chat--find-provider
-                                 result (plist-get candidate :provider)))))
+                 )
             (when candidate
               (if (not (hermes-chat--model-switch-current-p context))
                   (message "Hermes: model switch is stale or the chat is busy")
                 (hermes-chat--apply-selected-model
-                 buffer client candidate provider context)))))))))
+                 buffer client candidate context)))))))))
 
 (defun hermes-chat--request-model-switch (client invocation)
   "Fetch fresh model choices through CLIENT for picker INVOCATION."
@@ -628,54 +615,6 @@ reconnect or resume first, except for an owned failed-create retry."
     (hermes-chat--in-lifetime buffer lifetime
       (when (eq invocation hermes-chat--model-picker-invocation)
         (hermes-chat--request-model-switch client invocation)))))
-
-;; Reused from `hermes-onboarding'.  That module requires `hermes-browser',
-;; which requires this file, so it is loaded lazily inside the function below to
-;; avoid a load-time cycle; by then this file is already provided.
-(declare-function hermes-onboarding--read-key "hermes-onboarding")
-
-(defun hermes-chat--find-provider (result slug)
-  "Return the provider row in `model.options' RESULT whose slug is SLUG."
-  (cl-find slug (hermes-transport--get result 'providers)
-           :key (lambda (provider)
-                  (hermes-transport--scalar-string
-                   (hermes-transport--get provider 'slug)))
-           :test #'equal))
-
-(defun hermes-chat--connect-provider-candidate
-    (buffer client provider &optional on-connected context)
-  "Read a key for PROVIDER and save it on CLIENT scoped to BUFFER's session.
-ON-CONNECTED, when given, runs after a successful save -- the model picker uses
-it to apply the model the user originally chose.  CONTEXT retains its owner."
-  (require 'hermes-onboarding)
-  (let* ((context (or context (with-current-buffer buffer
-                               (hermes-chat--model-switch-context))))
-         (slug (hermes-transport--scalar-string
-                (hermes-transport--get provider 'slug)))
-         (name (or (hermes-transport--scalar-string
-                    (hermes-transport--get provider 'name))
-                   slug))
-         (key (and (hermes-chat--model-switch-current-p context)
-                   (hermes-onboarding--read-key provider))))
-    (unless (hermes-chat--model-switch-current-p context)
-      (user-error "Hermes provider request is no longer current"))
-    (with-current-buffer buffer
-      (hermes-dashboard-transport-model-save-key
-       client slug key
-       :session-id (plist-get context :session-id)
-       :resolve (lambda (_result)
-                  (when (hermes-chat--model-switch-current-p context)
-                    ;; Saving a key flips a provider's authentication, so drop
-                    ;; the cached catalog; the next picker refetches the list.
-                    (hermes-dashboard-transport-invalidate-model-options)
-                    (hermes-chat--in-buffer buffer
-                      (hermes-chat--insert-local-status
-                       (format "Connected provider %s" name) 'ready)
-                      (when on-connected (funcall on-connected)))))
-       :reject (lambda (message)
-                 (when (hermes-chat--model-switch-current-p context)
-                   (hermes-chat--in-buffer buffer
-                     (hermes-chat--command-error message))))))))
 
 (provide 'hermes-chat-models)
 ;;; hermes-chat-models.el ends here

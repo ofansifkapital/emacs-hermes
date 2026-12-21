@@ -324,7 +324,6 @@ Several instances name the owner in the mode line, not the header (#148)."
                       hermes-project-sessions-mode hermes-projects-mode
                       hermes-rollback-mode
                       hermes-sessions-mode hermes-skills-hub-mode
-                      hermes-subagents-mode
                       hermes-webhooks-mode))
         (ert-info ((format "%s with %d instances" mode (length instances)))
           (let ((hermes-instances instances))
@@ -402,7 +401,6 @@ Several instances name the owner in the mode line, not the header (#148)."
                   (hermes-sessions-mode hermes-sessions-delete)
                   (hermes-cron-mode hermes-cron-remove)
                   (hermes-rollback-mode hermes-rollback-restore)
-                  (hermes-subagents-mode hermes-subagents-interrupt)
                   (hermes-inventory-mode hermes-inventory-disable)
                   (hermes-mcp-mode hermes-mcp-test)
                   (hermes-messaging-mode hermes-messaging-toggle)
@@ -962,57 +960,6 @@ Several instances name the owner in the mode line, not the header (#148)."
           (should (string-match-p "\\+new" (buffer-string)))))
     (when (get-buffer "*Hermes Rollback Diff*")
       (kill-buffer "*Hermes Rollback Diff*"))))
-
-(ert-deftest hermes-subagents-rows-indents-by-depth ()
-  "Subagent rows indent the goal by spawn depth."
-  (let ((rows (hermes-subagents--rows
-               '((active . (((subagent_id . "s0") (depth . 0) (goal . "root")
-                             (status . "running") (model . "m") (tool_count . 2))
-                            ((subagent_id . "s1") (depth . 2) (goal . "child")
-                             (status . "running") (model . "m") (tool_count . 0))))))))
-    (should (equal (caar rows) "s0"))
-    (should (equal (aref (cadr (car rows)) 0) "root"))
-    (should (equal (aref (cadr (nth 1 rows)) 0) "    child"))
-    (should (equal (aref (cadr (car rows)) 3) "2"))))
-
-(ert-deftest hermes-subagents-rows-face-every-column ()
-  "Subagent rows give every column its own face."
-  (let* ((row (car (hermes-subagents--rows
-                    '((active . (((subagent_id . "s0") (goal . "root")
-                                  (status . "running") (model . "m")
-                                  (tool_count . 2))))))))
-         (entry (cadr row)))
-    (should (eq (get-text-property 0 'face (aref entry 0))
-                'hermes-browser-goal))
-    (should (equal (get-text-property 0 'face (aref entry 1))
-                   '(hermes-browser-active hermes-browser-status)))
-    (should (eq (get-text-property 0 'face (aref entry 2))
-                'hermes-browser-model))
-    (should (eq (get-text-property 0 'face (aref entry 3))
-                'hermes-browser-tool-count))))
-
-(ert-deftest hermes-subagents-list-fetches-and-renders ()
-  "Listing fetches delegation.status and renders active subagents."
-  (let (stopped)
-    (cl-letf (((symbol-function 'hermes-browser--existing-client) (lambda () nil))
-              ((symbol-function 'hermes-dashboard-transport-acquire)
-               (lambda (&rest _) 'fake-client))
-              ((symbol-function 'hermes-dashboard-transport-release)
-               (lambda (client &rest _) (setq stopped client)))
-              ((symbol-function 'hermes-dashboard-transport-delegation-status)
-               (lambda (_client &rest args)
-                 (funcall (plist-get args :resolve)
-                          '((active . (((subagent_id . "s0") (depth . 0)
-                                        (goal . "root")))))))))
-      (unwind-protect
-          (progn
-            (hermes-list-subagents)
-            (should (eq stopped 'fake-client))
-            (with-current-buffer "*Hermes Subagents*"
-              (should (derived-mode-p 'hermes-subagents-mode))
-              (should (equal (caar tabulated-list-entries) "s0"))))
-        (when (get-buffer "*Hermes Subagents*")
-          (kill-buffer "*Hermes Subagents*"))))))
 
 (ert-deftest hermes-browser-revert-does-not-resurrect-killed-buffer ()
   "A late revert result does not recreate its killed browser buffer."
@@ -2360,7 +2307,7 @@ Several instances name the owner in the mode line, not the header (#148)."
   "Every simple list and observed-work view has native contextual help."
   (save-window-excursion
     (dolist (mode '(hermes-sessions-mode hermes-session-detail-mode hermes-cron-mode
-                    hermes-profiles-mode hermes-rollback-mode hermes-subagents-mode
+                    hermes-profiles-mode hermes-rollback-mode
                     hermes-work-mode hermes-work-log-mode))
       (let ((buffer (generate-new-buffer " *native browser help*")))
         (unwind-protect
@@ -2851,20 +2798,16 @@ Several instances name the owner in the mode line, not the header (#148)."
                          (lambda (request &rest _) (push request requests) reply))
                         ((symbol-function 'hermes-kanban--render-board)
                          (lambda (&rest _) (push (current-buffer) feedback)))
-                        ((symbol-function 'hermes-subagents--revert)
-                         (lambda () (push (current-buffer) feedback)))
                         ((symbol-function 'message) (lambda (&rest _) nil)))
                 (with-current-buffer origin
-                  (funcall (if (eq kind 'kanban) #'hermes-kanban-mode
-                             #'hermes-subagents-mode))
+                  (hermes-kanban-mode)
                   (hermes-browser--own-instance '("a" . "http://a.invalid"))
                   (setq-local hermes-kanban--slug "board-a")
                   (setq tabulated-list-format [("ID" 20 t)]
                         tabulated-list-entries '(("row/a" ["row/a"])))
                   (tabulated-list-print)
                   (goto-char (point-min))
-                  (call-interactively (if (eq kind 'kanban) #'hermes-kanban-delete
-                                        #'hermes-subagents-interrupt)))
+                  (call-interactively #'hermes-kanban-delete))
                 (when (memq stage '(wait client-wait success error))
                   (if (eq stage 'client-wait)
                       (cl-incf (hermes-dashboard-transport-client-generation client))
@@ -2876,27 +2819,12 @@ Several instances name the owner in the mode line, not the header (#148)."
                 (if (memq stage '(valid foreign success error))
                     (progn
                       (should (= (length requests) 1))
-                      (if (eq kind 'kanban)
-                          (progn
-                            (should (equal (plist-get (car requests) :method) "DELETE"))
-                            (should (equal (plist-get (car requests) :url)
-                                           "http://a.invalid/api/plugins/kanban/tasks/row%2Fa?board=board-a")))
-                        (should (equal (alist-get 'method (car requests)) "subagent.interrupt"))
-                        (should (equal (alist-get 'subagent_id
-                                                 (alist-get 'params (car requests)))
-                                       "row/a"))))
+                      (should (equal (plist-get (car requests) :method) "DELETE"))
+                      (should (equal (plist-get (car requests) :url)
+                                     "http://a.invalid/api/plugins/kanban/tasks/row%2Fa?board=board-a")))
                   (should-not requests))
-                (if (eq kind 'kanban)
-                    (if (eq stage 'error) (hermes--promise-reject reply "Late error")
-                      (hermes--promise-resolve reply '(:body ((ok . t)))))
-                  (when requests
-                    (hermes-dashboard-transport--handle-frame
-                     client (json-serialize
-                             `((jsonrpc . "2.0")
-                               (id . ,(alist-get 'id (car requests)))
-                               ,(if (eq stage 'error)
-                                    '(error . ((message . "Late error")))
-                                  '(result . ((found . t)))))))))
+                (if (eq stage 'error) (hermes--promise-reject reply "Late error")
+                  (hermes--promise-resolve reply '(:body ((ok . t)))))
                 (if (memq stage '(valid foreign))
                     (should (equal feedback (list origin)))
                   (should-not feedback))

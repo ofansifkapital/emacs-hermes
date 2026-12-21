@@ -21,7 +21,6 @@ An Emacs front-end for Hermes Agent, driven over the dashboard/TUI gateway.
 + Markdown-rendered replies; diffs open as =[View Diff]= in =diff-mode=
 + *Kanban*, sessions, profiles, MCP, cron, inventory, and rollback browsers
 + Configurable desktop notifications with click-to-open actions
-+ API-key provider onboarding card on the dashboard when the gateway has no usable provider
 + /Optional/ local eval endpoint (=hermes-exec=) for the Hermes Emacs MCP bridge
 
 * Installation

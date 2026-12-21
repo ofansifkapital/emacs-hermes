@@ -715,7 +715,7 @@ session is not restarted, and the new owner polls with the new signature."
             (goto-char (point-min))
             (search-forward "Find the bug")
             (should (<= (line-number-at-pos) 4))
-            (should (eq (key-binding (kbd "i")) #'hermes-work-instance-subagents))
+            (should-not (keymap-lookup hermes-work-mode-map "i"))
             (should (eq (key-binding (kbd "h")) #'hermes-work-scope-details)))
         (when (buffer-live-p (plist-get owner :view))
           (kill-buffer (plist-get owner :view)))))))
@@ -3599,10 +3599,6 @@ MESSAGE).  The requests sent are collected, oldest first, in `wire'."
                 (should (= sent (length frames)))
                 (call-interactively (keymap-lookup (current-local-map) "q"))
                 (with-current-buffer view
-                  (cl-letf (((symbol-function 'hermes-list-subagents)
-                             (lambda () (interactive) (setq instance hermes-instance))))
-                    (call-interactively (keymap-lookup hermes-work-mode-map "i")))
-                  (should (equal instance (plist-get owner :instance)))
                   (call-interactively (keymap-lookup hermes-work-mode-map "g")))
                 (should (= (+ 2 sent) (length frames)))
                 (with-current-buffer chat
@@ -4177,18 +4173,6 @@ MESSAGE).  The requests sent are collected, oldest first, in `wire'."
             (execute-kbd-macro "g"))
         (should (string-match-p "Tail unavailable" (buffer-string)))
         (should (string-match-p "available: no · truncated: no" header-line-format))))))
-
-(ert-deftest hermes-work-instance-inventory-is-read-only ()
-  "Global inventory cannot supply the missing runtime control authority."
-  (with-temp-buffer
-    (hermes-subagents-mode)
-    (let (sent prompted)
-      (cl-letf (((symbol-function 'hermes-dashboard-transport-request)
-                 (lambda (&rest _) (setq sent t)))
-                ((symbol-function 'yes-or-no-p) (lambda (&rest _) (setq prompted t))))
-        (should-error (call-interactively #'hermes-subagents-interrupt) :type 'user-error))
-      (should-not prompted)
-      (should-not sent))))
 
 (ert-deftest hermes-work-session-tail-retires-during-auth-and-reply ()
   "The tail cannot dispatch or repaint after row or native buffer retirement."

@@ -1079,175 +1079,36 @@ through `hermes-chat--dashboard-switch-model."
 
 ;;; Group: provider onboarding from chat
 
-(ert-deftest hermes-chat-find-provider-matches-slug ()
-  "`hermes-chat--find-provider' returns the provider row for a slug, or nil."
-  (let ((result '((providers . (((slug . "openai"))
-                                ((slug . "deepseek") (name . "DeepSeek")))))))
-    (should (equal (hermes-transport--get
-                    (hermes-chat--find-provider result "deepseek") 'name)
-                   "DeepSeek"))
-    (should-not (hermes-chat--find-provider result "nope"))))
-
-(ert-deftest hermes-chat-connect-provider-candidate-saves-then-runs-on-connected ()
-  "Connecting reads a key and saves it scoped to the session, then continues."
-  (let (saved on-ran)
-    (cl-letf (((symbol-function 'read-passwd) (lambda (&rest _) "sk-secret"))
-              ((symbol-function 'hermes-dashboard-transport-model-save-key)
-               (lambda (_client slug key &rest args)
-                 (setq saved (list slug key (plist-get args :session-id)))
-                 (funcall (plist-get args :resolve)
-                          '((provider . ((slug . "deepseek"))))))))
-      (hermes-test-with-chat-buffer
-        (setq hermes-chat--dashboard-active-session-id "sid-1"
-              hermes-chat--dashboard-session-ready-p t)
-        (hermes-chat--connect-provider-candidate
-         (current-buffer) 'fake-client
-         '((slug . "deepseek") (name . "DeepSeek")
-           (auth_type . "api_key") (key_env . "DEEPSEEK_API_KEY"))
-         (lambda () (setq on-ran t)))))
-    (should (equal saved '("deepseek" "sk-secret" "sid-1")))
-    (should on-ran)))
-
-(ert-deftest hermes-chat-connect-provider-uses-owner-buffer-context ()
-  "A connect started outside the chat still saves against that chat session."
-  (let (saved)
-    (cl-letf (((symbol-function 'read-passwd) (lambda (&rest _) "sk-secret"))
-              ((symbol-function 'hermes-dashboard-transport-model-save-key)
-               (lambda (_client slug key &rest args)
-                 (setq saved (list slug key (plist-get args :session-id)))
-                 (funcall (plist-get args :resolve)
-                          '((provider . ((slug . "deepseek"))))))))
-      (hermes-test-with-chat-buffer
-        (setq hermes-chat--dashboard-client (hermes-test--dashboard-client)
-              hermes-chat--dashboard-active-session-id "sid-1"
-              hermes-chat--dashboard-session-ready-p t)
-        (let ((chat (current-buffer))
-              (client hermes-chat--dashboard-client))
-          (with-temp-buffer
-            (hermes-chat--connect-provider-candidate
-             chat client
-             '((slug . "deepseek") (name . "DeepSeek")
-               (auth_type . "api_key") (key_env . "DEEPSEEK_API_KEY")))))))
-    (should (equal saved '("deepseek" "sk-secret" "sid-1")))))
-
-(ert-deftest hermes-chat-connect-provider-ignores-key-after-disconnect ()
-  "A provider key read across disconnect is not saved or applied."
-  (let (saved applied chat)
-    (cl-letf (((symbol-function 'read-passwd)
-               (lambda (&rest _)
-                 (with-current-buffer chat
-                   (hermes-chat-disconnect))
-                 "sk-secret"))
-              ((symbol-function 'hermes-dashboard-transport-stop)
-               (lambda (&rest _)))
-              ((symbol-function 'hermes-dashboard-transport-model-save-key)
-               (lambda (&rest _) (setq saved t)))
-              ((symbol-function 'hermes-chat--dashboard-switch-model)
-               (lambda (&rest _) (setq applied t))))
-      (hermes-test-with-chat-buffer
-        (setq hermes-chat--dashboard-client (hermes-test--dashboard-client)
-              hermes-chat--dashboard-active-session-id "sid-1"
-              hermes-chat--dashboard-session-ready-p t
-              chat (current-buffer))
-        (let ((client hermes-chat--dashboard-client))
-          (with-temp-buffer
-            (should-error
-             (hermes-chat--connect-provider-candidate
-              chat client
-              '((slug . "deepseek") (name . "DeepSeek")
-                (auth_type . "api_key") (key_env . "DEEPSEEK_API_KEY"))
-              (lambda () (setq applied t)))
-             :type 'user-error))
-          (should-not saved)
-          (should-not applied)
-          (should-not (string-match-p "sk-secret" (buffer-string))))))))
-
-(ert-deftest hermes-chat-connect-provider-stale-save-callbacks-are-inert ()
-  "Late save-key callbacks cannot mutate a chat after ownership is lost."
-  (let (resolve reject invalidated applied)
-    (cl-letf (((symbol-function 'read-passwd) (lambda (&rest _) "sk-secret"))
-              ((symbol-function 'hermes-dashboard-transport-stop)
-               (lambda (&rest _)))
-              ((symbol-function 'hermes-dashboard-transport-invalidate-model-options)
-               (lambda (&rest _) (setq invalidated t)))
-              ((symbol-function 'hermes-dashboard-transport-model-save-key)
-               (lambda (_client _slug _key &rest args)
-                 (setq resolve (plist-get args :resolve)
-                       reject (plist-get args :reject)))))
-      (hermes-test-with-chat-buffer
-        (setq hermes-chat--dashboard-client (hermes-test--dashboard-client)
-              hermes-chat--dashboard-active-session-id "sid-1"
-              hermes-chat--dashboard-session-ready-p t)
-        (let ((chat (current-buffer))
-              (client hermes-chat--dashboard-client))
-          (with-temp-buffer
-            (hermes-chat--connect-provider-candidate
-             chat client
-             '((slug . "deepseek") (name . "DeepSeek")
-               (auth_type . "api_key") (key_env . "DEEPSEEK_API_KEY"))
-             (lambda () (setq applied t))))
-          (hermes-chat-disconnect)
-          (funcall resolve '((ok . t)))
-          (funcall reject "transport failure")
-          (should-not invalidated)
-          (should-not applied)
-          (should-not (string-match-p "Connected provider" (buffer-string)))
-          (should-not (string-match-p "transport failure" (buffer-string)))
-          (should-not (string-match-p "sk-secret" (buffer-string))))))))
-
-(ert-deftest hermes-chat-model-picker-connects-unauthed-then-applies ()
-  "Picking an unauthenticated provider's model connects it, then applies it."
-  (let (saved applied)
-    (cl-letf (((symbol-function 'completing-read)
-               (lambda (_prompt labels &rest _) (car (all-completions "" labels))))
-              ((symbol-function 'read-passwd) (lambda (&rest _) "sk-secret"))
-              ((symbol-function 'hermes-dashboard-transport-model-save-key)
-               (lambda (_client slug _key &rest args)
-                 (setq saved slug)
-                 (funcall (plist-get args :resolve)
-                          '((provider . ((slug . "deepseek")))))))
-              ((symbol-function 'hermes-chat--dashboard-switch-model)
-               (lambda (_client key value &rest args)
-                 (setq applied (cons key value))
-                 (funcall (plist-get args :resolve) '((ok . t))))))
-      (hermes-test-with-chat-buffer
-        (setq hermes-chat--dashboard-active-session-id "sid-1"
-              hermes-chat--dashboard-session-ready-p t)
-        (hermes-chat--prompt-and-set-model
-         (current-buffer) 'fake-client
-         '((providers . (((slug . "deepseek") (name . "DeepSeek")
-                          (auth_type . "api_key") (key_env . "DEEPSEEK_API_KEY")
-                          (models . ("deepseek-chat")))))))))
-    (should (equal saved "deepseek"))
-    (should (equal (car applied) "model"))))
-
-(ert-deftest hermes-chat-model-picker-does-not-key-connect-oauth-provider ()
-  "Picking an unauthenticated OAuth model never enters the API-key flow."
-  (let (read-key saved applied notice)
-    (cl-letf (((symbol-function 'completing-read)
-               (lambda (_prompt labels &rest _) (car (all-completions "" labels))))
-              ((symbol-function 'read-passwd)
-               (lambda (&rest _) (setq read-key t) "oauth-secret"))
-              ((symbol-function 'hermes-dashboard-transport-model-save-key)
-               (lambda (&rest _) (setq saved t)))
-              ((symbol-function 'hermes-chat--dashboard-switch-model)
-               (lambda (&rest _) (setq applied t)))
-              ((symbol-function 'message)
-               (lambda (format-string &rest args)
-                 (setq notice (apply #'format format-string args)))))
-      (hermes-test-with-chat-buffer
-        (setq hermes-chat--dashboard-active-session-id "sid-oauth"
-              hermes-chat--dashboard-session-ready-p t)
-        (hermes-chat--prompt-and-set-model
-         (current-buffer) 'fake-client
-         '((providers . (((slug . "openai-codex") (name . "OpenAI Codex")
-                          (auth_type . "oauth") (authenticated . nil)
-                          (models . ("gpt-5.6")))))))))
-    (should-not read-key)
-    (should-not saved)
-    (should-not applied)
-    (should (string-match-p "OAuth" notice))
-    (should (string-match-p "OpenAI Codex" notice))))
+(ert-deftest hermes-chat-model-picker-sends-nothing-for-unconnected-provider ()
+  "Picking a model of an unconnected provider reports it and sends nothing.
+That covers API-key and OAuth providers alike: no key prompt, no
+`model.save_key', no model switch."
+  (dolist (auth-type '("api_key" "oauth"))
+    (let (read-key saved applied notice)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt labels &rest _) (car (all-completions "" labels))))
+                ((symbol-function 'read-passwd)
+                 (lambda (&rest _) (setq read-key t) "secret"))
+                ((symbol-function 'hermes-dashboard-transport-request)
+                 (lambda (_client method &rest _)
+                   (when (equal method "model.save_key") (setq saved t))))
+                ((symbol-function 'hermes-chat--dashboard-switch-model)
+                 (lambda (&rest _) (setq applied t)))
+                ((symbol-function 'message)
+                 (lambda (format-string &rest args)
+                   (setq notice (apply #'format format-string args)))))
+        (hermes-test-with-chat-buffer
+          (setq hermes-chat--dashboard-active-session-id "sid-1"
+                hermes-chat--dashboard-session-ready-p t)
+          (hermes-chat--prompt-and-set-model
+           (current-buffer) 'fake-client
+           `((providers . (((slug . "deepseek") (name . "DeepSeek")
+                            (auth_type . ,auth-type) (authenticated . nil)
+                            (models . ("deepseek-chat")))))))))
+      (should-not read-key)
+      (should-not saved)
+      (should-not applied)
+      (should (string-match-p "DeepSeek.* is not connected" notice)))))
 
 (defun hermes-test--model-picker-reply (client request model &optional failure)
   "Deliver MODEL or FAILURE for CLIENT's serialized picker REQUEST."
@@ -1344,49 +1205,6 @@ through `hermes-chat--dashboard-switch-model."
       (should (equal hermes-chat--dashboard-create-model "Qwen"))
       (with-current-buffer first
         (should (equal hermes-chat--dashboard-create-model "Devstral")))))))
-
-(ert-deftest hermes-chat-model-invocation-retires-provider-continuations ()
-  "Supersession during key input or save fences both success and error effects."
-  (dolist (stage '(input success error))
-    (hermes-test-with-chat-buffer
-     (let ((client (hermes-test--dashboard-client))
-           (owner (current-buffer)) saved (reads 0) (invalidations 0))
-       (setq hermes-chat--dashboard-client client)
-       (cl-letf (((symbol-function 'hermes-dashboard-transport-model-options)
-                  (lambda (_client &rest args)
-                    (cl-incf reads)
-                    (funcall (plist-get args :resolve)
-                             `((providers . (((slug . "local")
-                                              (auth_type . "api_key")
-                                              (authenticated . ,(> reads 1))
-                                              (models . (,(if (= reads 1) "old" "new"))))))))))
-                 (completing-read-function
-                  (lambda (_prompt collection &rest _) (car (all-completions "" collection))))
-                 ((symbol-function 'read-passwd)
-                  (lambda (&rest _)
-                    (when (eq stage 'input)
-                      (with-current-buffer owner
-                        (call-interactively #'hermes-chat-switch-model)))
-                    "synthetic-key"))
-                 ((symbol-function 'hermes-dashboard-transport-model-save-key)
-                  (lambda (_client _slug _key &rest args) (setq saved args)))
-                 ((symbol-function 'hermes-dashboard-transport-invalidate-model-options)
-                  (lambda (&rest _) (cl-incf invalidations))))
-         (if (eq stage 'input)
-             (should-error (call-interactively #'hermes-chat-switch-model)
-                           :type 'user-error)
-           (call-interactively #'hermes-chat-switch-model))
-         (unless (eq stage 'input)
-           (should saved)
-           (call-interactively #'hermes-chat-switch-model)
-           (funcall (plist-get saved (if (eq stage 'success) :resolve :reject))
-                    (if (eq stage 'success) '((ok . t)) "Old key failure")))
-         (when (eq stage 'input) (should-not saved))
-         (should (= reads 2))
-         (should (= invalidations 0))
-         (should (equal hermes-chat--dashboard-create-model "new"))
-         (should-not (string-match-p "Connected provider\\|Old key failure"
-                                     (buffer-string))))))))
 
 (ert-deftest hermes-chat-model-invocation-retires-config-continuations ()
   "Old setters cannot publish or continue confirmation after a newer picker."
