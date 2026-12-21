@@ -22,7 +22,7 @@ TESTS = tests/hermes-session-control-tests.el tests/hermes-connectors-tests.el t
 	tests/hermes-inventory-tests.el tests/hermes-skills-tests.el tests/hermes-sessions-tests.el tests/hermes-projects-tests.el tests/hermes-groups-tests.el \
 	tests/hermes-messaging-tests.el \
 	tests/hermes-browsers-tests.el tests/hermes-exec-tests.el \
-	tests/hermes-promise-tests.el tests/hermes-onboarding-tests.el tests/hermes-endpoints-tests.el \
+	tests/hermes-promise-tests.el tests/hermes-endpoints-tests.el \
 	tests/hermes-capabilities-tests.el \
 	tests/hermes-chat-format-tests.el tests/hermes-chat-fences-tests.el tests/hermes-chat-terminal-tests.el tests/hermes-chat-wire-tests.el tests/hermes-chat-history-tests.el tests/hermes-chat-lifecycle-tests.el tests/hermes-chat-queue-tests.el tests/hermes-chat-slash-tests.el tests/hermes-chat-buffer-tests.el tests/hermes-chat-render-tests.el tests/hermes-chat-cards-tests.el tests/hermes-chat-failure-tests.el tests/hermes-test-manifest-tests.el tests/hermes-test-helpers-tests.el
 

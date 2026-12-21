@@ -1,4 +1,4 @@
-;;; hermes-subagents.el --- Active subagent browser for Hermes  -*- lexical-binding: t; -*-
+;;; hermes-subagents.el --- Chat Workers view for Hermes  -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026  Thanos Apollo
 
@@ -22,10 +22,6 @@
 
 ;;; Commentary:
 
-;; A `tabulated-list' view of active Hermes subagents from `delegation.status',
-;; indented by spawn depth to show the delegation tree.  Instance inventory
-;; is read-only.
-;;
 ;; The chat Workers view is an outline of one chat's agents and background
 ;; processes.  `hermes-work--outline' is a pure function from the roster to
 ;; lines; the view only inserts them, keeping point, folds, cards and each
@@ -39,51 +35,6 @@
 (require 'hermes-dashboard-transport)
 (require 'hermes-dashboard-rpc)
 (require 'hermes-browser)
-
-(defun hermes-subagents--rows (result)
-  "Return `tabulated-list' entries for a `delegation.status' RESULT.
-Each active subagent's goal is indented by its spawn depth."
-  (mapcar
-   (lambda (subagent)
-     (let ((id (hermes-transport--scalar-string
-                (hermes-transport--get subagent 'subagent_id)))
-           (depth (or (hermes-transport--get subagent 'depth) 0)))
-       (list id
-             (vector (hermes-browser--face-cell
-                      (concat (make-string (* 2 (max 0 depth)) ?\s)
-                              (or (hermes-transport--scalar-string
-                                   (hermes-transport--get subagent 'goal)) ""))
-                      'hermes-browser-goal)
-                     (hermes-browser--status-cell
-                      (or (hermes-transport--scalar-string
-                           (hermes-transport--get subagent 'status)) "")
-                      'hermes-browser-status)
-                     (hermes-browser--face-cell
-                      (or (hermes-transport--scalar-string
-                           (hermes-transport--get subagent 'model)) "")
-                      'hermes-browser-model)
-                     (hermes-browser--face-cell
-                      (or (hermes-transport--get subagent 'tool_count) 0)
-                      'hermes-browser-tool-count)))))
-   (hermes-transport--get result 'active)))
-
-(defun hermes-subagents-interrupt ()
-  "Refuse control from the read-only instance inventory.
-Open Workers from the owning chat to request a session-qualified interrupt."
-  (interactive nil hermes-subagents-mode)
-  (user-error "Instance inventory is read-only; open Workers from its chat"))
-
-;;;###autoload (autoload 'hermes-list-subagents "hermes-subagents" nil t)
-(hermes-define-list-browser subagents
-  :title "Hermes Subagents"
-  :buffer "*Hermes Subagents*"
-  :doc "Major mode listing active Hermes subagents."
-  :command-doc "Browse active Hermes subagents as a delegation tree."
-  :columns [("Subagent" 44 t) ("Status" 12 t) ("Model" 18 t) ("Tools" 6 t)]
-  :fetch (lambda (client)
-           (hermes-dashboard-transport-call-fn
-            #'hermes-dashboard-transport-delegation-status client))
-  :rows #'hermes-subagents--rows)
 
 ;;; Exact-session observations
 
@@ -674,14 +625,6 @@ Details repaint even without the list, so a detached one says so."
                (hermes-work--current-p hermes-work--owner))
     (user-error "Work owner detached; reopen from the attached chat"))
   (funcall (plist-get hermes-work--owner :refresh)))
-
-(defun hermes-work-instance-subagents ()
-  "Browse Instance subagents explicitly, outside this session's observations."
-  (interactive nil hermes-work-mode hermes-work-detail-mode)
-  (unless (hermes-work--current-p hermes-work--owner)
-    (user-error "Work owner detached"))
-  (let ((hermes-instance (plist-get hermes-work--owner :instance)))
-    (hermes-list-subagents)))
 
 ;;;; Outline navigation and folding
 
@@ -1594,7 +1537,6 @@ Live tails time out after 10 seconds and the backend bounds them to 16 KiB."
   "s" #'hermes-work-steer
   "t" #'hermes-work-tail
   "q" #'quit-window
-  "i" #'hermes-work-instance-subagents
   "h" #'hermes-work-scope-details)
 
 (keymap-popup-annotate hermes-work-mode-map
@@ -1608,7 +1550,6 @@ Live tails time out after 10 seconds and the backend bounds them to 16 KiB."
   hermes-work-open "Open details"
   hermes-work-log ("Published log" :if (lambda () (hermes-work--offers-p #'hermes-work-log)))
   hermes-work-scope-details "Scope"
-  hermes-work-instance-subagents "Instance workers"
   :row
   :group "Move"
   hermes-work-up "Parent"

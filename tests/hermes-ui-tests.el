@@ -525,65 +525,11 @@
 
 ;;; Group: provider-onboarding auth gate
 
-(ert-deftest hermes-dashboard-onboarding-card-reaches-connect-command ()
-  "The onboarding card runs the connect command; the menu no longer does."
-  (should-not (keymap-lookup hermes-dashboard-mode-map "e"))
-  (should (eq (plist-get (hermes-dashboard--onboarding-node) :action)
-              #'hermes-onboarding-connect-provider)))
-
-(ert-deftest hermes-dashboard-action-nodes-gate-on-onboarding-flag ()
-  "The onboarding node appears only when the gateway lacks credentials."
-  (with-temp-buffer
-    (setq hermes-dashboard--needs-onboarding t)
-    (should (cl-find "action:onboarding" (hermes-dashboard--action-nodes)
-                     :key (lambda (n) (plist-get n :id)) :test #'equal))
-    (setq hermes-dashboard--needs-onboarding nil)
-    (should-not (cl-find "action:onboarding" (hermes-dashboard--action-nodes)
-                         :key (lambda (n) (plist-get n :id)) :test #'equal))))
-
-(ert-deftest hermes-dashboard-check-auth-surfaces-onboarding-when-unconfigured ()
-  "An `ok' nil runtime check flags onboarding and adds the card."
-  (cl-letf (((symbol-function 'hermes-browser--existing-client)
-             (lambda () 'fake-client))
-            ((symbol-function 'hermes-browser--with-client)
-             (lambda (fn) (funcall fn 'fake-client #'ignore)))
-            ((symbol-function 'hermes-dashboard-transport-setup-runtime-check)
-             (lambda (_client &rest args)
-               (funcall (plist-get args :resolve) '((error . "no provider"))))))
-    (let ((buffer (hermes-buffer--get hermes-dashboard-buffer-name
-                                      #'hermes-dashboard-mode)))
-      (unwind-protect
-          (with-current-buffer buffer
-            (hermes-dashboard--check-auth)
-            (should hermes-dashboard--needs-onboarding)
-            (should (cl-find "action:onboarding" (hermes-dashboard--action-nodes)
-                             :key (lambda (n) (plist-get n :id)) :test #'equal)))
-        (kill-buffer buffer)))))
-
-(ert-deftest hermes-dashboard-check-auth-skips-card-when-authed ()
-  "An `ok' t runtime check clears a stale onboarding card."
-  (cl-letf (((symbol-function 'hermes-browser--existing-client)
-             (lambda () 'fake-client))
-            ((symbol-function 'hermes-browser--with-client)
-             (lambda (fn) (funcall fn 'fake-client #'ignore)))
-            ((symbol-function 'hermes-dashboard-transport-setup-runtime-check)
-             (lambda (_client &rest args)
-               (funcall (plist-get args :resolve)
-                        '((ok . t) (provider . "openai"))))))
-    (let ((buffer (hermes-buffer--get hermes-dashboard-buffer-name
-                                      #'hermes-dashboard-mode)))
-      (unwind-protect
-          (with-current-buffer buffer
-            (setq hermes-dashboard--needs-onboarding t)
-            (hermes-dashboard--check-auth)
-            (should-not hermes-dashboard--needs-onboarding))
-        (kill-buffer buffer)))))
-
-(ert-deftest hermes-dashboard-check-auth-keeps-newest-result ()
-  "An older credential check cannot replace a newer result."
-  (let ((first (hermes--promise-make))
-        (second (hermes--promise-make))
-        (requests 0))
+(defun hermes-ui-test--check-auth (results)
+  "Run `hermes-dashboard--check-auth' twice, settling with RESULTS in order.
+Return the messages shown and the dashboard's action node ids."
+  (let ((promises (list (hermes--promise-make) (hermes--promise-make)))
+        (requests 0) messages ids)
     (cl-letf (((symbol-function 'hermes-browser--existing-client)
                (lambda () 'fake-client))
               ((symbol-function 'hermes-browser--run-on-client)
@@ -591,20 +537,43 @@
                  (hermes--promise-then (funcall make-promise 'fake-client)
                                        on-success)))
               ((symbol-function 'hermes-dashboard-transport-call-fn)
-               (lambda (&rest _)
-                 (setq requests (1+ requests))
-                 (if (= requests 1) first second)))
-              ((symbol-function 'hermes-dashboard-refresh) #'ignore))
+               (lambda (&rest _) (nth (1- (cl-incf requests)) promises)))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args)
+                 (push (apply #'format fmt args) messages))))
       (let ((buffer (hermes-buffer--get hermes-dashboard-buffer-name
                                         #'hermes-dashboard-mode)))
         (unwind-protect
             (with-current-buffer buffer
               (hermes-dashboard--check-auth)
               (hermes-dashboard--check-auth)
-              (hermes--promise-resolve second '((ok . t)))
-              (hermes--promise-resolve first '((ok . :false)))
-              (should-not hermes-dashboard--needs-onboarding))
-          (kill-buffer buffer))))))
+              (cl-loop for (index . result) in results
+                       do (hermes--promise-resolve (nth index promises) result))
+              (setq ids (mapcar (lambda (n) (plist-get n :id))
+                                (hermes-dashboard--action-nodes))))
+          (kill-buffer buffer))))
+    (list (nreverse messages) ids)))
+
+(ert-deftest hermes-dashboard-check-auth-says-so-when-unconfigured ()
+  "An `ok' nil runtime check shows one plain line; no card is added."
+  (pcase-let ((`(,messages ,ids)
+               (hermes-ui-test--check-auth '((1 . ((error . "no provider")))))))
+    (should (= (length messages) 1))
+    (should (string-match-p "no usable provider.*hermes setup.*hermes auth"
+                            (car messages)))
+    (should (equal ids '("action:chat" "action:resume")))))
+
+(ert-deftest hermes-dashboard-check-auth-is-silent-when-authed ()
+  "An `ok' t runtime check shows nothing."
+  (pcase-let ((`(,messages ,_) (hermes-ui-test--check-auth
+                                '((1 . ((ok . t) (provider . "openai")))))))
+    (should-not messages)))
+
+(ert-deftest hermes-dashboard-check-auth-keeps-newest-result ()
+  "An older credential check cannot replace a newer result."
+  (pcase-let ((`(,messages ,_) (hermes-ui-test--check-auth
+                                '((1 . ((ok . t))) (0 . ((ok . :false)))))))
+    (should-not messages)))
 
 (ert-deftest hermes-dashboard-warm-profile-cache-skips-ambiguous-instance ()
   "The aggregate dashboard does not choose an instance for passive warming."
@@ -638,35 +607,6 @@
          (should position)
          (should (eq (get-text-property position 'face header)
                      (cdr case))))))))
-
-(ert-deftest hermes-dashboard-provider-connect-invalidates-auth-check ()
-  "Saving credentials forces a newest-owned credential check."
-  (let ((first (hermes--promise-make))
-        (second (hermes--promise-make))
-        (requests 0))
-    (cl-letf (((symbol-function 'hermes-browser--existing-client)
-               (lambda () nil))
-              ((symbol-function 'hermes-browser--run-on-client)
-               (lambda (make-promise &optional on-success)
-                 (hermes--promise-then (funcall make-promise 'fake-client)
-                                       on-success)))
-              ((symbol-function 'hermes-dashboard-transport-call-fn)
-               (lambda (&rest _)
-                 (setq requests (1+ requests))
-                 (if (= requests 1) first second)))
-              ((symbol-function 'hermes-dashboard-refresh) #'ignore))
-      (let ((buffer (hermes-buffer--get hermes-dashboard-buffer-name #'hermes-dashboard-mode)))
-        (unwind-protect
-            (with-current-buffer buffer
-              (setq hermes-dashboard--needs-onboarding t)
-              (hermes-dashboard--check-auth t)
-              (hermes-dashboard--provider-auth-changed)
-              (hermes--promise-resolve second '((ok . t)))
-              (hermes--promise-resolve first '((ok . :false)))
-              (should (= requests 2))
-              (should-not hermes-dashboard--needs-onboarding))
-          (when (buffer-live-p buffer) (kill-buffer buffer)))))))
-
 
 (ert-deftest hermes-dashboard-popup-uses-deliberate-two-column-rows ()
   "The real popup fits narrow and wide displays and preserves direct actions."
@@ -1070,7 +1010,6 @@
            (hermes-rollback-restore hermes-rollback-mode)
            (hermes-sessions-search hermes-sessions-mode)
            (hermes-sessions-open hermes-sessions-mode hermes-session-detail-mode)
-           (hermes-subagents-interrupt hermes-subagents-mode)
            (hermes-chat-work hermes-chat-mode hermes-work-mode)
            (hermes-work-refresh hermes-work-mode hermes-work-detail-mode)
            (hermes-work-log-refresh hermes-work-log-mode)
@@ -1160,10 +1099,9 @@
       (dolist (command '(hermes hermes-close hermes-chat hermes-project-chat
                         hermes-switch-to-chat hermes-chat-resume-session
                         hermes-command-palette hermes-list-sessions hermes-list-profiles
-                        hermes-list-projects hermes-list-crons hermes-list-subagents
+                        hermes-list-projects hermes-list-crons
                         hermes-list-rollbacks
                         hermes-files hermes-config
-                        hermes-onboarding-connect-provider
                         hermes-cron-create hermes-profiles-create
                         hermes-kanban-create-board hermes-kanban-create-task
                         hermes-kanban-create-triage-task hermes-kanban-diagnostics
@@ -1322,7 +1260,15 @@
 (ert-deftest hermes-removed-provider-setup-surfaces-are-gone ()
   "Provider setup commands, their menu keys and palette entries are gone."
   (dolist (fn '(hermes-chat-connect-provider hermes-onboarding-oauth-connect
-                hermes-list-provider-accounts))
+                hermes-list-provider-accounts hermes-onboarding-connect-provider
+                hermes-onboarding--choose-provider
+                hermes-onboarding--read-key
+                hermes-onboarding-set-auth-changed-function
+                hermes-dashboard--onboarding-node
+                hermes-dashboard--provider-auth-changed
+                hermes-chat--connect-provider-candidate
+                hermes-chat--find-provider
+                hermes-dashboard-transport-model-save-key))
     (should-not (fboundp fn)))
   (should-not (keymap-lookup hermes-chat-model-map "K"))
   (should-not (keymap-lookup hermes-dash-mgr-map "e"))
@@ -1341,12 +1287,19 @@
     (should-not (fboundp fn)))
   (should-not (keymap-lookup hermes-inventory-mode-map "c")))
 
-(ert-deftest hermes-removed-instance-subagents-menu-entry-is-gone ()
-  "The main menu no longer lists instance-wide Subagents under `A'."
+(ert-deftest hermes-removed-instance-subagents-list-is-gone ()
+  "The instance-wide Subagents list is gone; the chat Workers view stays."
+  (dolist (fn '(hermes-list-subagents hermes-subagents-interrupt
+                hermes-subagents-mode hermes-work-instance-subagents
+                hermes-dashboard-transport-delegation-status))
+    (should-not (fboundp fn)))
   (dolist (map (list hermes-dash-chat-map hermes-dash-res-map
                      hermes-dash-mgr-map hermes-dash-sys-map
                      hermes-dashboard-mode-map))
-    (should-not (eq (keymap-lookup map "A") #'hermes-list-subagents))))
+    (should-not (keymap-lookup map "A")))
+  (should-not (keymap-lookup hermes-work-mode-map "i"))
+  (should (fboundp 'hermes-chat-work))
+  (should (keymap-lookup hermes-work-mode-map "k")))
 
 (provide 'hermes-ui-tests)
 ;;; hermes-ui-tests.el ends here

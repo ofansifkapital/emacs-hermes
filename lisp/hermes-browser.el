@@ -23,7 +23,7 @@
 ;;; Commentary:
 
 ;; Foundation shared by the dashboard browser views (sessions, rollback,
-;; cron, subagents, inventory, ...).  It provides dashboard client
+;; cron, inventory, ...).  It provides dashboard client
 ;; provisioning -- reusing a live chat connection when one exists, else a
 ;; transient client released when its work settles -- so each browser
 ;; composes its RPC over a promise without re-implementing the plumbing.

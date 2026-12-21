@@ -255,15 +255,6 @@ with provider/model/source, or an `error' string.  RESOLVE and REJECT receive
 the asynchronous result or error.")
 
 (hermes-dashboard-transport-define-rpc
-    hermes-dashboard-transport-model-save-key "model.save_key"
-  "Send a `model.save_key' request saving API-KEY for provider SLUG on CLIENT.
-SESSION-ID scopes the live agent update.  The result carries the updated
-provider object on success, or an error whose code is 4002 (unknown provider),
-4003 (wrong auth type), 4006 (managed install), etc.  RESOLVE and REJECT receive
-the asynchronous result or error."
-  :args (slug api-key) :keys (session-id))
-
-(hermes-dashboard-transport-define-rpc
     hermes-dashboard-transport-skills-reload "skills.reload"
   "Send a `skills.reload' request for CLIENT.
 RESOLVE and REJECT receive the result or error.")
@@ -288,11 +279,6 @@ or error."
 FILE-PATH restores a single file; SESSION-ID scopes the checkpoint.  RESOLVE
 and REJECT receive the result or error."
   :args (hash) :keys (session-id file-path))
-
-(hermes-dashboard-transport-define-rpc
-    hermes-dashboard-transport-delegation-status "delegation.status"
-  "Send a `delegation.status' request for CLIENT.
-RESOLVE and REJECT receive the result or error.")
 
 (hermes-dashboard-transport-define-rpc
     hermes-dashboard-transport-process-list "process.list"
