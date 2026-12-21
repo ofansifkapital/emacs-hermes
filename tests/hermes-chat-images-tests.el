@@ -170,60 +170,50 @@
                    :type 'user-error))
    (should (= 1 (length hermes-chat--draft-images)))))
 
-(ert-deftest hermes-images-upload-before-attach-before-submit ()
+(ert-deftest hermes-images-attach-bytes-before-submit ()
   (hermes-images-test-with-chat-buffer
    (let* ((client (hermes-test--dashboard-client))
-          (upload (hermes--promise-make))
           (record (list :images (list (list :bytes hermes-images-test-png
                                             :mime "image/png" :type 'png))
                         :state 'local))
           (context (list :queue-entry (list :image-record record)))
-          attach-resolve submitted body)
+          attach submitted)
      (setq hermes-chat--dashboard-client client
            hermes-chat--dashboard-active-session-id "session-a"
            hermes-chat--unsettled-submit-context context)
      (cl-letf (((symbol-function 'hermes-dashboard-transport-api-request-async)
-                (lambda (method path &rest args)
-                  (should (equal method "POST"))
-                  (should (equal path "/api/chat/image-upload"))
-                  (should (eq client (plist-get args :client)))
-                  (setq body (plist-get args :body)) upload))
-               ((symbol-function 'hermes-dashboard-transport-image-attach)
-                (lambda (target path &rest args)
+                (lambda (&rest _) (ert-fail "No web upload")))
+               ((symbol-function 'hermes-dashboard-transport-image-attach-bytes)
+                (lambda (target content filename &rest args)
                   (should (eq target client))
-                  (should (equal path "/backend/image.png"))
-                  (should (equal (plist-get args :session-id) "session-a"))
-                  (setq attach-resolve (plist-get args :resolve)))))
+                  (setq attach (list content filename args)))))
        (hermes-chat--images-prepare client record context
                                     (lambda () (setq submitted t)) #'ert-fail)
        (should-not submitted)
-       (should (equal (base64-decode-string
-                       (substring (alist-get 'data_url body) 22))
-                      hermes-images-test-png))
-       (hermes--promise-resolve upload '((ok . t) (path . "/backend/image.png")))
-       (should attach-resolve)
-       (should-not submitted)
-       (funcall attach-resolve '((attached . t) (path . "/backend/image.png")))
+       (should (equal (base64-decode-string (nth 0 attach)) hermes-images-test-png))
+       (should (string-match-p "\\`[0-9a-f]+\\.png\\'" (nth 1 attach)))
+       (should (equal (plist-get (nth 2 attach) :session-id) "session-a"))
+       (funcall (plist-get (nth 2 attach) :resolve)
+                '((attached . t) (path . "/backend/image.png")))
        (should submitted)))))
 
-(ert-deftest hermes-images-stale-upload-does-not-attach ()
+(ert-deftest hermes-images-stale-attach-does-not-submit ()
   (hermes-images-test-with-chat-buffer
    (let* ((client (hermes-test--dashboard-client))
-          (upload (hermes--promise-make))
           (record (list :state 'local :images
                         (list (list :bytes hermes-images-test-png :mime "image/png"))))
-          (context (list :queue-entry (list :image-record record))))
+          (context (list :queue-entry (list :image-record record)))
+          resolve)
      (setq hermes-chat--dashboard-client client
            hermes-chat--dashboard-active-session-id "old"
            hermes-chat--unsettled-submit-context context)
-     (cl-letf (((symbol-function 'hermes-dashboard-transport-api-request-async)
-                (lambda (&rest _) upload))
-               ((symbol-function 'hermes-dashboard-transport-image-attach)
-                (lambda (&rest _) (ert-fail "Stale attach"))))
+     (cl-letf (((symbol-function 'hermes-dashboard-transport-image-attach-bytes)
+                (lambda (_client _content _filename &rest args)
+                  (setq resolve (plist-get args :resolve)))))
        (hermes-chat--images-prepare client record context
                                     (lambda () (ert-fail "Stale submit")) #'ert-fail)
        (setq hermes-chat--dashboard-active-session-id "new")
-       (hermes--promise-resolve upload '((ok . t) (path . "/backend/image.png")))
+       (funcall resolve '((attached . t) (path . "/backend/image.png")))
        (should (equal (plist-get (car (plist-get record :images)) :bytes)
                       hermes-images-test-png))))))
 
@@ -254,7 +244,6 @@
   (declare (indent 0) (debug t))
   `(hermes-images-test-with-chat-buffer
     (let* ((client (hermes-test--dashboard-client))
-           (upload (hermes--promise-make))
            (hermes-chat--queue-drain-ready-function (lambda () t))
            attach-resolve attach-reject prompt-resolve prompt-reject sent)
       (setq hermes-chat--dashboard-client client
@@ -267,9 +256,9 @@
                    (hermes-chat--dashboard-submit-prompt client content resolve reject)
                    client))
                 ((symbol-function 'hermes-dashboard-transport-api-request-async)
-                 (lambda (&rest _) upload))
-                ((symbol-function 'hermes-dashboard-transport-image-attach)
-                 (lambda (_client _path &rest args)
+                 (lambda (&rest _) (ert-fail "No web upload")))
+                ((symbol-function 'hermes-dashboard-transport-image-attach-bytes)
+                 (lambda (_client _content _filename &rest args)
                    (setq attach-resolve (plist-get args :resolve)
                          attach-reject (plist-get args :reject))))
                 ((symbol-function 'hermes-dashboard-transport-prompt-submit)
@@ -286,7 +275,6 @@
   (declare (indent 1) (debug t))
   `(let* ((client (hermes-test--dashboard-client))
           (ready (hermes--promise-make))
-          (upload (hermes--promise-make))
           (starts 0) (creates 0) (uploads 0) sent
           create-resolve create-reject attach-resolve prompt-resolve
           (hermes-dashboard-transport-websocket-send-function
@@ -314,20 +302,15 @@
      (cl-letf (((symbol-function 'hermes-dashboard-transport-start)
                 (lambda (&rest _) (cl-incf starts) client))
                ((symbol-function 'hermes-dashboard-transport-api-request-async)
-                (lambda (_method path &rest args)
-                  (pcase path
-                    ("/api/chat/image-upload"
-                     (should (equal hermes-chat--dashboard-active-session-id "fresh"))
-                     (should (equal (base64-decode-string
-                                     (substring (alist-get 'data_url (plist-get args :body)) 22))
-                                    hermes-images-test-png))
-                     (cl-incf uploads) upload)
-                    (_ (ert-fail (format "Unexpected HTTP request: %s" path))))))
+                (lambda (_method path &rest _)
+                  (ert-fail (format "Unexpected HTTP request: %s" path))))
                ((symbol-function 'hermes-chat--warm-model-options) #'ignore)
-               ((symbol-function 'hermes-dashboard-transport-image-attach)
-                (lambda (_client path &rest args)
-                  (should (equal path "/backend/image.png"))
+               ((symbol-function 'hermes-dashboard-transport-image-attach-bytes)
+                (lambda (_client content _filename &rest args)
+                  (should (equal hermes-chat--dashboard-active-session-id "fresh"))
+                  (should (equal (base64-decode-string content) hermes-images-test-png))
                   (should (equal (plist-get args :session-id) "fresh"))
+                  (cl-incf uploads)
                   (setq attach-resolve (plist-get args :resolve))))
                ((symbol-function 'hermes-dashboard-transport-prompt-submit)
                 (lambda (_client text &rest args)
@@ -368,7 +351,6 @@
         (should (= uploads 1))
         (should (equal hermes-chat--dashboard-active-session-id "fresh"))
         (should-not sent)
-        (hermes--promise-resolve upload '((ok . t) (path . "/backend/image.png")))
         (should-not sent)
         (funcall attach-resolve '((attached . t) (path . "/backend/image.png")))
         (should (equal sent (list text)))
@@ -470,7 +452,6 @@
     (should (= starts 1))
     (hermes--promise-resolve ready t)
     (funcall create-resolve '((session_id . "fresh")))
-    (hermes--promise-resolve upload '((ok . t) (path . "/backend/image.png")))
     (funcall attach-resolve '((attached . t) (path . "/backend/image.png")))
     (should (equal sent '("first")))
     (funcall prompt-resolve '((status . "streaming")))
@@ -494,7 +475,6 @@
      (should-not sent)
      (insert "newer draft")
      (should-error (hermes-chat-send) :type 'user-error)
-     (hermes--promise-resolve upload '((ok . t) (path . "/backend/image.png")))
      (should-not sent)
      (funcall attach-resolve '((attached . t) (path . "/backend/image.png")))
      (should (equal sent "  exact draft\n"))
@@ -505,12 +485,13 @@
      (should (equal (plist-get (car (plist-get record :images)) :bytes)
                     hermes-images-test-png)))))
 
-(ert-deftest hermes-images-upload-failure-is-safe-retry-not-input-loss ()
+(ert-deftest hermes-images-stage-refusal-is-safe-retry-not-input-loss ()
+  "A backend refusal of the first image proves nothing was staged."
   (hermes-images-test-with-send
    (let ((record (plist-get (car hermes-chat--queued-messages) :image-record)))
-     (hermes--promise-reject upload "token=never-print-this")
+     (funcall attach-reject
+              (propertize "token=never-print-this" 'hermes-rpc-code -32602))
      (should-not sent)
-     (should-not attach-resolve)
      (should (plist-get (car hermes-chat--queued-messages) :rejected-p))
      (should (eq (plist-get record :state) 'local))
      (should-not (string-match-p "never-print-this" (buffer-string)))
@@ -519,7 +500,6 @@
 (ert-deftest hermes-images-attach-failure-blocks-contamination ()
   (hermes-images-test-with-send
    (let ((record (plist-get (car hermes-chat--queued-messages) :image-record)))
-     (hermes--promise-resolve upload '((ok . t) (path . "/backend/image.png")))
      (funcall attach-reject "secret backend path")
      (should-not sent)
      (should (eq (plist-get record :state) 'uncertain))
@@ -527,14 +507,14 @@
      (should-error (hermes-chat--ensure-submit-allowed) :type 'user-error)
      (should (plist-get (car hermes-chat--queued-messages) :rejected-p)))))
 
-(ert-deftest hermes-images-interrupt-upload-never-submits-late ()
+(ert-deftest hermes-images-interrupt-stage-never-submits-late ()
+  "An interrupt leaves the in-flight stage uncertain and never submits late."
   (hermes-images-test-with-send
    (let ((record (plist-get (car hermes-chat--queued-messages) :image-record)))
      (hermes-chat-interrupt)
-     (hermes--promise-resolve upload '((ok . t) (path . "/backend/image.png")))
-     (should-not attach-resolve)
+     (funcall attach-resolve '((attached . t) (path . "/backend/image.png")))
      (should-not sent)
-     (should (eq (plist-get record :state) 'local))
+     (should (eq (plist-get record :state) 'uncertain))
      (should (equal (plist-get record :content) "  exact draft\n"))
      (should (plist-get (car hermes-chat--queued-messages) :rejected-p)))))
 
@@ -543,8 +523,6 @@
    (let* ((recovery hermes-chat--image-recovery-buffer)
           (record (plist-get (car hermes-chat--queued-messages) :image-record)))
      (hermes-chat--invalidate-transport-state)
-     (hermes--promise-resolve upload '((ok . t) (path . "/backend/image.png")))
-     (should-not attach-resolve)
      (should-not sent)
      (should (eq (plist-get record :state) 'uncertain))
      (should (memq record (buffer-local-value 'hermes-chat--image-records recovery)))
@@ -554,7 +532,6 @@
 (ert-deftest hermes-images-unknown-ack-retains-input ()
   (hermes-images-test-with-send
    (let ((record (plist-get (car hermes-chat--queued-messages) :image-record)))
-     (hermes--promise-resolve upload '((ok . t) (path . "/backend/image.png")))
      (funcall attach-resolve '((attached . t) (path . "/backend/image.png")))
      (funcall prompt-resolve '((voice_stopped . t)))
      (should (eq (plist-get record :state) 'uncertain))
@@ -564,7 +541,6 @@
 (ert-deftest hermes-images-interrupt-attach-retains-uncertain-bytes ()
   (hermes-images-test-with-send
    (let ((record (plist-get (car hermes-chat--queued-messages) :image-record)))
-     (hermes--promise-resolve upload '((ok . t) (path . "/backend/image.png")))
      (hermes-chat-interrupt)
      (funcall attach-resolve '((attached . t) (path . "/backend/image.png")))
      (should-not sent)
@@ -645,6 +621,18 @@
            (should-not (run-hook-with-args-until-success 'warm-restart-blocker-functions)))
        (kill-buffer recovery)))))
 
+(ert-deftest hermes-images-rpc-sends-exactly-the-attach-bytes-keys ()
+  (let (wire)
+    (cl-letf (((symbol-function 'hermes-dashboard-transport-request)
+               (lambda (_client method params &rest _)
+                 (setq wire (cons method params)))))
+      (hermes-dashboard-transport-image-attach-bytes
+       nil "AAEC" "abc.png" :profile "alpha" :session-id "owned-session")
+      (should (equal (car wire) "image.attach_bytes"))
+      (should (equal (cdr wire)
+                     '((session_id . "owned-session") (content_base64 . "AAEC")
+                       (filename . "abc.png") (profile . "alpha")))))))
+
 (ert-deftest hermes-images-rpc-pins-returned-backend-path ()
   (let (wire)
     (cl-letf (((symbol-function 'hermes-dashboard-transport-request)
@@ -682,7 +670,6 @@
 (ert-deftest hermes-images-queued-ack-keeps-recovery-after-interrupt ()
   (hermes-images-test-with-send
    (let ((record (plist-get (car hermes-chat--queued-messages) :image-record)))
-     (hermes--promise-resolve upload '((ok . t) (path . "/backend/image.png")))
      (funcall attach-resolve '((attached . t) (path . "/backend/image.png")))
      (funcall prompt-resolve '((status . "queued")))
      (should-not hermes-chat--queued-messages)
@@ -696,7 +683,6 @@
   (hermes-images-test-with-send
    (let* ((context hermes-chat--unsettled-submit-context)
           (id (plist-get context :assistant-id)))
-     (hermes--promise-resolve upload '((ok . t) (path . "/backend/image.png")))
      (funcall attach-resolve '((attached . t) (path . "/backend/image.png")))
      (funcall prompt-resolve '((status . "streaming")))
      (should (hermes-chat--images-inhibit))
@@ -710,7 +696,6 @@
   (dolist (action '(error interrupt disconnect))
     (hermes-images-test-with-send
      (let ((id (plist-get hermes-chat--unsettled-submit-context :assistant-id)))
-       (hermes--promise-resolve upload '((ok . t) (path . "/backend/image.png")))
        (funcall attach-resolve '((attached . t) (path . "/backend/image.png")))
        (funcall prompt-resolve '((status . "streaming")))
        (pcase action
@@ -724,7 +709,6 @@
 
 (ert-deftest hermes-images-lock-is-shared-and-survives-owner-kill ()
   (hermes-images-test-with-send
-   (hermes--promise-resolve upload '((ok . t) (path . "/backend/image.png")))
    (let ((owner (current-buffer)))
      (hermes-test-with-chat-buffer
       (setq hermes-chat--dashboard-client client
@@ -735,12 +719,14 @@
       (setq hermes-chat--dashboard-active-session-id "session-b")
       (should-not (hermes-chat--images-inhibit))))))
 
-(ert-deftest hermes-images-attach-ack-must-match-upload-path ()
-  (hermes-images-test-with-send
-   (hermes--promise-resolve upload '((ok . t) (path . "/backend/image.png")))
-   (funcall attach-resolve '((attached . t) (path . "/backend/other.png")))
-   (should-not sent)
-   (should-error (hermes-chat--ensure-submit-allowed) :type 'user-error)))
+(ert-deftest hermes-images-attach-ack-must-carry-a-staged-path ()
+  (dolist (ack '(((attached . t) (path . "relative.png"))
+                 ((attached . t))
+                 ((attached . :false) (path . "/backend/image.png"))))
+    (hermes-images-test-with-send
+     (funcall attach-resolve ack)
+     (should-not sent)
+     (should-error (hermes-chat--ensure-submit-allowed) :type 'user-error))))
 
 (ert-deftest hermes-images-restore-rechecks-source-and-target-after-confirmation ()
   (dolist (change '(session bytes removed draft quit))
@@ -786,36 +772,91 @@
      (should-error (hermes-chat-paste-image) :type 'user-error))
    (should-not hermes-chat--draft-images)))
 
-(ert-deftest hermes-images-multiple-bytes-upload-before-sequential-attach ()
+(ert-deftest hermes-images-multiple-images-send-one-frame-each-in-turn ()
   (hermes-images-test-with-chat-buffer
    (let* ((client (hermes-test--dashboard-client))
           (record (list :state 'local :images
-                        (list (list :bytes hermes-images-test-png :mime "image/png")
-                              (list :bytes hermes-images-test-png :mime "image/png"))))
+                        (list (list :bytes "one" :mime "image/png")
+                              (list :bytes "two" :mime "image/jpeg"))))
           (context (list :queue-entry (list :image-record record)))
-          uploads attaches sent)
+          frames sent)
+     (setq hermes-chat--dashboard-client client
+           hermes-chat--dashboard-active-session-id "multi"
+           hermes-chat--profile "alpha"
+           hermes-chat--unsettled-submit-context context)
+     (cl-letf (((symbol-function 'hermes-dashboard-transport-api-request-async)
+                (lambda (&rest _) (ert-fail "No web upload")))
+               ((symbol-function 'hermes-dashboard-transport-image-attach-bytes)
+                (lambda (_client content filename &rest args)
+                  (setq frames (append frames (list (list content filename args)))))))
+       (hermes-chat--images-prepare client record context
+                                    (lambda () (setq sent t)) #'ert-fail)
+       (should (= 1 (length frames)))
+       (should (equal (plist-get (nth 2 (car frames)) :profile) "alpha"))
+       (funcall (plist-get (nth 2 (car frames)) :resolve)
+                '((attached . t) (path . "/backend/one.png")))
+       (should (= 2 (length frames)))
+       (should-not sent)
+       (should (equal (mapcar (lambda (f) (base64-decode-string (car f))) frames)
+                      '("one" "two")))
+       (should (string-suffix-p ".png" (nth 1 (nth 0 frames))))
+       (should (string-suffix-p ".jpg" (nth 1 (nth 1 frames))))
+       (funcall (plist-get (nth 2 (nth 1 frames)) :resolve)
+                '((attached . t) (path . "/backend/two.png")))
+       (should sent)))))
+
+(ert-deftest hermes-images-send-puts-one-attach-bytes-frame-per-image ()
+  "Send goes over the wire as `image.attach_bytes' only, one frame an image."
+  (hermes-images-test-with-chat-buffer
+   (let* ((client (hermes-test--dashboard-client))
+          (record (list :state 'local :images
+                        (list (list :bytes hermes-images-test-png :mime "image/png"))))
+          (context (list :queue-entry (list :image-record record)))
+          wire)
+     (setq hermes-chat--dashboard-client client
+           hermes-chat--dashboard-active-session-id "sid"
+           hermes-chat--profile "alpha"
+           hermes-chat--unsettled-submit-context context)
+     (cl-letf (((symbol-function 'hermes-dashboard-transport-api-request-async)
+                (lambda (&rest _) (ert-fail "No web upload")))
+               ((symbol-function 'hermes-dashboard-transport-request)
+                (lambda (_client method params &rest _)
+                  (push (cons method params) wire))))
+       (hermes-chat--images-prepare client record context #'ignore #'ert-fail)
+       (should (= 1 (length wire)))
+       (should (equal (caar wire) "image.attach_bytes"))
+       (let ((params (cdar wire)))
+         (should (equal (sort (mapcar #'car params) #'string<)
+                        '(content_base64 filename profile session_id)))
+         (should (equal (alist-get 'session_id params) "sid"))
+         (should (equal (alist-get 'profile params) "alpha"))
+         (should (string-match-p "\\`[0-9a-f]+\\.png\\'" (alist-get 'filename params)))
+         (should (equal (base64-decode-string (alist-get 'content_base64 params))
+                        hermes-images-test-png)))))))
+
+(ert-deftest hermes-images-later-refusal-keeps-bytes-in-recovery ()
+  "A refusal after an image was staged cannot prove the queue is clean."
+  (hermes-images-test-with-chat-buffer
+   (let* ((client (hermes-test--dashboard-client))
+          (record (list :state 'local :images
+                        (list (list :bytes "one" :mime "image/png")
+                              (list :bytes "two" :mime "image/png"))))
+          (context (list :queue-entry (list :image-record record)))
+          resolves rejected)
      (setq hermes-chat--dashboard-client client
            hermes-chat--dashboard-active-session-id "multi"
            hermes-chat--unsettled-submit-context context)
-     (cl-letf (((symbol-function 'hermes-dashboard-transport-api-request-async)
-                (lambda (&rest _)
-                  (let ((promise (hermes--promise-make)))
-                    (setq uploads (append uploads (list promise))) promise)))
-               ((symbol-function 'hermes-dashboard-transport-image-attach)
-                (lambda (_client path &rest args)
-                  (setq attaches (append attaches (list (cons path (plist-get args :resolve))))))))
-       (hermes-chat--images-prepare client record context
-                                    (lambda () (setq sent t)) #'ert-fail)
-       (hermes--promise-resolve (nth 0 uploads) '((ok . t) (path . "/backend/one.png")))
-       (should (= 2 (length uploads)))
-       (should-not attaches)
-       (hermes--promise-resolve (nth 1 uploads) '((ok . t) (path . "/backend/two.png")))
-       (should (equal (mapcar #'car attaches) '("/backend/one.png")))
-       (funcall (cdar attaches) '((attached . t) (path . "/backend/one.png")))
-       (should (equal (mapcar #'car attaches) '("/backend/one.png" "/backend/two.png")))
-       (should-not sent)
-       (funcall (cdr (nth 1 attaches)) '((attached . t) (path . "/backend/two.png")))
-       (should sent)))))
+     (cl-letf (((symbol-function 'hermes-dashboard-transport-image-attach-bytes)
+                (lambda (_client _content _filename &rest args)
+                  (setq resolves (append resolves (list args))))))
+       (hermes-chat--images-prepare client record context #'ert-fail
+                                    (lambda (message) (setq rejected message)))
+       (funcall (plist-get (nth 0 resolves) :resolve)
+                '((attached . t) (path . "/backend/one.png")))
+       (funcall (plist-get (nth 1 resolves) :reject)
+                (propertize "refused" 'hermes-rpc-code -32602))
+       (should (eq (plist-get record :state) 'uncertain))
+       (should (string-match-p "image recovery" rejected))))))
 
 (ert-deftest hermes-images-native-preview-uses-captured-data ()
   (with-temp-buffer
@@ -835,7 +876,7 @@
 (ert-deftest hermes-images-prior-text-admission-blocks-other-buffer ()
   "Streaming receipt must not expose B's images to A's deferred admission."
   (hermes-images-test-with-chat-buffer
-   (let ((client (hermes-test--dashboard-client)) text-resolve uploads attaches)
+   (let ((client (hermes-test--dashboard-client)) text-resolve uploads)
      (setq hermes-chat--dashboard-client client
            hermes-chat--dashboard-active-session-id "session-a")
      (cl-letf (((symbol-function 'hermes-chat--dashboard-default-transport-p)
@@ -847,10 +888,8 @@
                ((symbol-function 'hermes-dashboard-transport-prompt-submit)
                 (lambda (_client _text &rest args)
                   (setq text-resolve (plist-get args :resolve))))
-               ((symbol-function 'hermes-dashboard-transport-api-request-async)
-                (lambda (&rest _) (push t uploads) (hermes--promise-make)))
-               ((symbol-function 'hermes-dashboard-transport-image-attach)
-                (lambda (&rest _) (push t attaches))))
+               ((symbol-function 'hermes-dashboard-transport-image-attach-bytes)
+                (lambda (&rest _) (push t uploads))))
        (insert "A text before admission")
        (hermes-chat-send)
        (funcall text-resolve '((status . "streaming")))
@@ -863,7 +902,6 @@
             (hermes-chat--image-stage hermes-images-test-png)
             (condition-case nil (hermes-chat-send) (user-error nil))
             (should-not uploads)
-            (should-not attaches)
             ;; A has now consumed staging and completed.  Only now can B expose
             ;; its bytes; local draft/FIFO ownership remains recoverable.
             (with-current-buffer owner
@@ -876,7 +914,6 @@
 (ert-deftest hermes-images-interim-rotation-releases-only-owned-success ()
   (dolist (count '(1 3))
     (hermes-images-test-with-send
-     (hermes--promise-resolve upload '((ok . t) (path . "/backend/image.png")))
      (funcall attach-resolve '((attached . t) (path . "/backend/image.png")))
      (funcall prompt-resolve '((status . "streaming")))
      (let ((initial hermes-chat--pending-assistant-id))
@@ -996,7 +1033,7 @@
        (funcall resolve '((status . "streaming")))
        (setq hermes-chat--dashboard-session-ready-p t)
        (let ((first-id hermes-chat--pending-assistant-id)
-             (first-resolve resolve) uploads attaches)
+             (first-resolve resolve) uploads)
          (cl-labels ((wire (type)
                        (hermes-dashboard-transport--handle-frame
                         client
@@ -1034,14 +1071,11 @@
             (insert "B exact image text\nkeep this")
             (hermes-chat--image-stage hermes-images-test-png)
             (let ((record hermes-chat--image-draft-record))
-              (cl-letf (((symbol-function 'hermes-dashboard-transport-api-request-async)
-                         (lambda (&rest _) (push t uploads) (hermes--promise-make)))
-                        ((symbol-function 'hermes-dashboard-transport-image-attach)
-                         (lambda (&rest _) (push t attaches))))
+              (cl-letf (((symbol-function 'hermes-dashboard-transport-image-attach-bytes)
+                         (lambda (&rest _) (push t uploads))))
                 (should-error (hermes-chat-send) :type 'user-error))
               (should-not uploads)
-              (should-not attaches)
-              (should (equal (hermes-chat-input-string) "B exact image text\nkeep this"))
+                (should (equal (hermes-chat-input-string) "B exact image text\nkeep this"))
               (should (eq record hermes-chat--image-draft-record))
               (should (equal (plist-get (car (plist-get record :images)) :bytes)
                              hermes-images-test-png))))))))))
@@ -1049,7 +1083,6 @@
 (ert-deftest hermes-images-interim-failure-and-stale-owner-do-not-release ()
   (dolist (action '(error interrupt disconnect generation lifetime client))
     (hermes-images-test-with-send
-     (hermes--promise-resolve upload '((ok . t) (path . "/backend/image.png")))
      (funcall attach-resolve '((attached . t) (path . "/backend/image.png")))
      (funcall prompt-resolve '((status . "streaming")))
      (hermes-chat--handle-transport-event

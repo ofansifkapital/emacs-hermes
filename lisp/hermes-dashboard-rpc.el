@@ -375,8 +375,18 @@ or error."
 (hermes-dashboard-transport-define-rpc
     hermes-dashboard-transport-image-attach "image.attach"
   "Attach backend-visible PATH to CLIENT's SESSION-ID.
-RESOLVE and REJECT receive the result or error.  Upload local bytes first."
+RESOLVE and REJECT receive the result or error.  Upload local bytes first.
+No Hermes 1.0 gateway serves this method; images go through
+`hermes-dashboard-transport-image-attach-bytes'."
   :args (path) :session t)
+
+(hermes-dashboard-transport-define-rpc
+    hermes-dashboard-transport-image-attach-bytes "image.attach_bytes"
+  "Stage CONTENT-BASE64, named FILENAME, for CLIENT's SESSION-ID.
+PROFILE, when non-nil, names the chat's profile.  The gateway queues the
+staged image for the session's next plain `prompt.submit' and answers with
+its path.  RESOLVE and REJECT receive the result or error."
+  :args (content-base64 filename) :keys (profile) :session t)
 
 (hermes-dashboard-transport-define-rpc
     hermes-dashboard-transport-prompt-submit "prompt.submit"
