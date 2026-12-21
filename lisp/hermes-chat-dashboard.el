@@ -2041,7 +2041,8 @@ The cells carry the `hermes-chat--dashboard-create-*' overrides
 picked before the session existed.  They gate the first prompt through the
 session-scoped mutation path after also seeding the fresh build at creation;
 `session.resume' owns its stored runtime and must not receive new overrides.
-Use `session.cwd.set' for workspace cells and `config.set' for runtime cells."
+Use a `workspace' `session.mutate' for workspace cells and `config.set' for
+runtime cells."
   (append
    (and hermes-chat--dashboard-create-cwd
         (list (cons "cwd" hermes-chat--dashboard-create-cwd)))
@@ -2100,10 +2101,35 @@ Only a deliberate workspace overrides the backend profile default."
   "Release any create-time override operation owned by this buffer."
   (setq hermes-chat--create-override-owner nil))
 
+(declare-function hermes-chat--mutate-session "hermes-chat-models"
+                  (client session-id operation payload resolve reject))
+
+(defun hermes-chat--mutate-workspace (client session-id directory)
+  "Return a promise of CLIENT's SESSION-ID workspace set to DIRECTORY.
+Send it as a `workspace' `session.mutate', then re-read the session through
+`session.info' so the result carries the server's directory; when that read
+fails, the mutation's own result stands.  A rejection carries the backend's
+message."
+  (let ((promise (hermes--promise-make))
+        (guard hermes-dashboard-transport-dispatch-guard))
+    (hermes-chat--mutate-session
+     client session-id "workspace" `((cwd . ,directory))
+     (lambda (result)
+       (let ((hermes-dashboard-transport-dispatch-guard guard))
+         (hermes--promise-then
+          (hermes-dashboard-transport-call-fn
+           #'hermes-dashboard-transport-session-info
+           client :session-id session-id)
+          (lambda (info) (hermes--promise-resolve promise info))
+          (lambda (_message) (hermes--promise-resolve promise result)))))
+     (lambda (message) (hermes--promise-reject promise message)))
+    promise))
+
 (defun hermes-chat--dashboard-create-cwd-promise
     (owner client cwd session-id generation)
   "Return OWNER's promise accepting CWD for CLIENT's exact SESSION-ID.
-Use the released setter instead of guessing support for `cwd_explicit'.
+Send it as a `workspace' mutation instead of guessing support for
+`cwd_explicit'.
 Keep the same connection, request owner and dispatch guard through readiness."
   (let* ((buffer (current-buffer))
          (connection (hermes-dashboard-transport-client-generation client))
@@ -2118,8 +2144,7 @@ Keep the same connection, request owner and dispatch guard through readiness."
                  (or (null previous-guard) (funcall previous-guard)))))
          (hermes-dashboard-transport-dispatch-guard current-p))
     (hermes--promise-then
-     (hermes-dashboard-transport-call-fn
-      #'hermes-dashboard-transport-session-cwd-set client cwd :session-id session-id)
+     (hermes-chat--mutate-workspace client session-id cwd)
      (lambda (result)
        (unless (funcall current-p)
          (error "Workspace choice was superseded"))
@@ -2321,18 +2346,16 @@ GENERATION and SESSION-ID, when non-nil, retain an interactive request's owner."
         (generation (or generation hermes-chat--lifecycle-generation))
         (session-id (or session-id hermes-chat--dashboard-active-session-id)))
     (when (hermes-chat--dashboard-context-current-p client generation session-id)
-      (hermes-dashboard-transport-session-cwd-set
-       client directory
-       :session-id session-id
-       :resolve
+      (hermes--promise-then
+       (hermes-chat--mutate-workspace client session-id directory)
        (lambda (result)
          (hermes-chat--in-buffer buffer
            (when (hermes-chat--dashboard-context-current-p
                   client generation session-id)
              (hermes-chat--apply-directory
               (or (hermes-chat--dashboard-result-cwd result) directory)))))
-       :reject (hermes-chat--dashboard-action-rejecter
-                buffer client generation nil session-id)))))
+       (hermes-chat--dashboard-action-rejecter
+        buffer client generation nil session-id)))))
 
 (defun hermes-chat--directory-parent (directory)
   "Return the lexical parent of gateway-native DIRECTORY."

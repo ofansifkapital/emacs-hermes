@@ -2178,6 +2178,8 @@ of that row and no generation."
                (lambda (&rest _) (error "CLI fallback should not run")))
               ((symbol-function 'hermes-dashboard-transport-start)
                (lambda (&rest _) client))
+              ((symbol-function 'hermes-dashboard-transport-api-request-async)
+               #'hermes-test--workspace-snapshot)
               ((symbol-function 'hermes-dashboard-transport-prompt-submit)
                (lambda (&rest _) (setq submitted t) 'prompt-request)))
       (let ((hermes-transport-send-function #'hermes-transport-send)
@@ -2206,7 +2208,8 @@ of that row and no generation."
                   (if (alist-get 'cwd params)
                       "{\"session_id\":\"sid-new\",\"cwd\":\"/srv/project\"}"
                     "{\"session_id\":\"sid-new\"}"))
-                 ("session.cwd.set" "{\"cwd\":\"/srv/project\"}")
+                 ("session.mutate" "{\"ok\":true}")
+                 ("session.info" "{\"cwd\":\"/srv/project\"}")
                  ("session.control.read"
                   (concat "{\"control\":{\"goal\":null,\"loop\":null,"
                           "\"heartbeat\":null,\"revision\":\"\","
@@ -2519,6 +2522,29 @@ of that row and no generation."
          (hermes-chat-send)
          (should (equal create-cwd "/srv/remote-project")))))))
 
+(defun hermes-test--workspace-snapshot (&rest _)
+  "Stand in for the mutation snapshot read, with revision 7 and generation 3."
+  (hermes--promise-resolved
+   '((exists . t) (runtime_revision . 7) (runtime_generation . 3))))
+
+(defun hermes-test--should-workspace-frame (params directory)
+  "Assert PARAMS are a fenced `workspace' `session.mutate' for DIRECTORY."
+  (should (equal (hermes-transport--get params 'operation) "workspace"))
+  (should (equal (hermes-transport--get
+                  (hermes-transport--get params 'payload) 'cwd)
+                 directory))
+  (should (equal (hermes-transport--get params 'expected_revision) 7))
+  (should (equal (hermes-transport--get params 'expected_generation) 3)))
+
+(defun hermes-test--cwd-set-as-mutate (old)
+  "Return a `hermes-chat--mutate-session' stub that feeds OLD the workspace.
+OLD takes (CLIENT CWD &key session-id resolve reject), the shape of the
+retired `session.cwd.set' wrapper; the stub checks the operation name."
+  (lambda (client session-id operation payload resolve reject)
+    (should (equal operation "workspace"))
+    (funcall old client (cdr (assq 'cwd payload))
+             :session-id session-id :resolve resolve :reject reject)))
+
 (ert-deftest hermes-chat-dashboard-workspace-reconciles-before-first-prompt ()
   "A deliberate cwd is accepted before runtime overrides and the first prompt."
   (let ((client (hermes-test--dashboard-client)) requests cwd-resolve)
@@ -2536,21 +2562,25 @@ of that row and no generation."
                       ("session.create"
                        (funcall resolve '((session_id . "sid")
                                           (info . ((cwd . "/profile-default"))))))
-                      ("session.cwd.set" (setq cwd-resolve resolve))
+                      ("session.mutate" (setq cwd-resolve resolve))
+                      ("session.info"
+                       (funcall resolve '((cwd . "/canonical/chosen"))))
                       ("config.set" (funcall resolve '((ok . t)))))))
+                 ((symbol-function 'hermes-dashboard-transport-api-request-async)
+                  #'hermes-test--workspace-snapshot)
                  ((symbol-function 'hermes-chat--dashboard-refresh-goal) #'ignore)
                  ((symbol-function 'hermes-chat--dashboard-submit-prompt)
                   (lambda (&rest _) (push '(prompt) requests))))
          (hermes-chat--dashboard-ensure-session client "hello" (current-buffer))
          (should (equal (mapcar #'car (reverse requests))
-                        '("session.create" "session.cwd.set")))
-         (should (equal (cdr (car requests))
-                        '((session_id . "sid") (cwd . "/chosen"))))
+                        '("session.create" "session.mutate")))
+         (hermes-test--should-workspace-frame (cdr (car requests)) "/chosen")
          (should hermes-chat--session-bootstrap)
          (should-not (equal hermes-chat--working-directory "/chosen"))
          (funcall cwd-resolve '((cwd . "/canonical/chosen")))
          (should (equal (mapcar #'car (reverse requests))
-                        '("session.create" "session.cwd.set" "config.set" prompt)))
+                        '("session.create" "session.mutate" "session.info"
+                          "config.set" prompt)))
          (should (equal hermes-chat--working-directory "/canonical/chosen"))
          (should (equal default-directory editor-directory))
          (should-not hermes-chat--session-bootstrap))))))
@@ -2569,8 +2599,11 @@ of that row and no generation."
                     ("session.create"
                      (funcall resolve '((session_id . "sid")
                                         (info . ((cwd . "/profile-default"))))))
-                    ("session.cwd.set"
-                     (setq cwd-resolve resolve cwd-reject reject)))))
+                    ("session.mutate"
+                     (setq cwd-resolve resolve cwd-reject reject))
+                    ("session.info" (funcall resolve '((cwd . "/chosen")))))))
+               ((symbol-function 'hermes-dashboard-transport-api-request-async)
+                #'hermes-test--workspace-snapshot)
                ((symbol-function 'hermes-chat--dashboard-refresh-goal) #'ignore)
                ((symbol-function 'hermes-chat--dashboard-submit-prompt)
                 (lambda (&rest _) (push 'prompt requests))))
@@ -2582,9 +2615,10 @@ of that row and no generation."
        (should (equal hermes-chat--create-overrides-retry-session-id "sid"))
        (hermes-chat--dashboard-ensure-session
         client "retry" (current-buffer) nil #'ignore)
-       (funcall cwd-resolve '((cwd . "/chosen")))
+       (funcall cwd-resolve '((ok . t)))
        (should (equal (reverse requests)
-                      '("session.create" "session.cwd.set" "session.cwd.set" prompt)))
+                      '("session.create" "session.mutate" "session.mutate"
+                        "session.info" prompt)))
        (should-not hermes-chat--create-overrides-retry-session-id)))))
 
 (ert-deftest hermes-chat-dashboard-workspace-missing-receipt-cannot-release ()
@@ -2597,8 +2631,12 @@ of that row and no generation."
              hermes-chat--dashboard-create-cwd "/chosen")
        (cl-letf (((symbol-function 'hermes-dashboard-transport-request)
                   (lambda (_client method _params resolve _reject)
-                    (should (equal method "session.cwd.set"))
-                    (funcall resolve receipt))))
+                    (pcase method
+                      ("session.mutate" (funcall resolve '((ok . t))))
+                      ("session.info" (funcall resolve receipt))
+                      (_ (ert-fail method)))))
+                 ((symbol-function 'hermes-dashboard-transport-api-request-async)
+                  #'hermes-test--workspace-snapshot))
          (hermes-chat--dashboard-apply-create-overrides
           client (lambda () (setq continued t)) hermes-chat--lifecycle-generation
           (lambda (message) (setq rejected message)))
@@ -2616,13 +2654,16 @@ of that row and no generation."
                        (plist-get args :callback))
                  client))
               ((symbol-function 'hermes-chat--dashboard-refresh-goal) #'ignore)
+              ((symbol-function 'hermes-dashboard-transport-api-request-async)
+               #'hermes-test--workspace-snapshot)
               ((symbol-function 'hermes-dashboard-transport-request)
                (lambda (_client method params resolve _reject)
                  (pcase method
                    ("session.create"
                     (funcall resolve '((session_id . "sid")
                                        (info . ((cwd . "/profile"))))))
-                   ("session.cwd.set" (setq cwd-resolve resolve))
+                   ("session.mutate" (setq cwd-resolve resolve))
+                   ("session.info" (funcall resolve '((cwd . "/chosen"))))
                    ("prompt.submit"
                     (push (hermes-transport--get params 'text) prompts)
                     (funcall resolve '((accepted . t))))))))
@@ -2659,13 +2700,16 @@ of that row and no generation."
                     ("session.create"
                      (funcall resolve '((session_id . "sid")
                                         (info . ((cwd . "/profile"))))))
-                    ("session.cwd.set" (setq cwd-resolve resolve)))))
+                    ("session.mutate" (setq cwd-resolve resolve))
+                    ("session.info" (funcall resolve '((cwd . "/chosen")))))))
+               ((symbol-function 'hermes-dashboard-transport-api-request-async)
+                #'hermes-test--workspace-snapshot)
                ((symbol-function 'hermes-chat--dashboard-refresh-goal) #'ignore))
        (hermes-chat--dashboard-ensure-session-action
         client (current-buffer) (lambda (_) (setq action t)))
        (should-not action)
        (should (eq (plist-get hermes-chat--session-bootstrap :kind) 'control))
-       (funcall cwd-resolve '((cwd . "/chosen")))
+       (funcall cwd-resolve '((ok . t)))
        (should action)
        (should-not hermes-chat--session-bootstrap)))))
 
@@ -2682,10 +2726,12 @@ of that row and no generation."
               (lambda (_socket text)
                 (push (hermes-dashboard-transport--decode-frame text) frames))))
          (cl-letf (((symbol-function 'hermes-dashboard-transport--when-ready)
-                    (lambda (_client resolve _reject) (setq ready resolve))))
+                    (lambda (_client resolve _reject) (setq ready resolve)))
+                   ((symbol-function 'hermes-dashboard-transport-api-request-async)
+                    #'hermes-test--workspace-snapshot))
            (hermes-chat--dashboard-apply-create-overrides
             client (lambda () (setq continued t))
-            hermes-chat--lifecycle-generation #'ignore))
+            hermes-chat--lifecycle-generation #'ignore)
          (let* ((pending (hermes-dashboard-transport-client-pending client))
                 (id (car (hash-table-keys pending))))
            (should (eq (plist-get (gethash id pending) :owner) (current-buffer)))
@@ -2699,17 +2745,29 @@ of that row and no generation."
            (if (eq schedule 'current)
                (progn
                  (should (equal (hermes-transport--get (car frames) 'method)
-                                "session.cwd.set"))
+                                "session.mutate"))
+                 (hermes-test--should-workspace-frame
+                  (hermes-transport--get (car frames) 'params) "/chosen")
                  (should-not continued)
                  (hermes-dashboard-transport--handle-frame
                   client (hermes-dashboard-transport--encode-frame
                           `((jsonrpc . "2.0") (id . ,id)
+                            (result . ((ok . t))))))
+                 ;; The accepted directory is the server's, read back.
+                 (should-not continued)
+                 (funcall ready)
+                 (should (equal (hermes-transport--get (car frames) 'method)
+                                "session.info"))
+                 (hermes-dashboard-transport--handle-frame
+                  client (hermes-dashboard-transport--encode-frame
+                          `((jsonrpc . "2.0")
+                            (id . ,(hermes-transport--get (car frames) 'id))
                             (result . ((cwd . "/accepted"))))))
                  (should continued)
                  (should (equal hermes-chat--working-directory "/accepted")))
              (should-not frames)
              (should-not continued))
-           (should-not (gethash id pending))))))))
+           (should-not (gethash id pending)))))))))
 
 (ert-deftest hermes-chat-dashboard-workspace-native-late-receipt ()
   "A dispatched old workspace reply cannot rename or release its successor."
@@ -2722,7 +2780,9 @@ of that row and no generation."
             (lambda (_socket text)
               (push (hermes-dashboard-transport--decode-frame text) frames))))
        (cl-letf (((symbol-function 'hermes-dashboard-transport--when-ready)
-                  (lambda (_client resolve _reject) (funcall resolve))))
+                  (lambda (_client resolve _reject) (funcall resolve)))
+                 ((symbol-function 'hermes-dashboard-transport-api-request-async)
+                  #'hermes-test--workspace-snapshot))
          (hermes-chat--dashboard-apply-create-overrides
           client (lambda () (setq continued t))
           hermes-chat--lifecycle-generation #'ignore))
@@ -2778,10 +2838,10 @@ of that row and no generation."
                  hermes-chat--dashboard-client (hermes-test--dashboard-client)
                  hermes-chat--dashboard-session-ready-p t
                  hermes-chat--dashboard-active-session-id "sid")
-           (cl-letf (((symbol-function 'hermes-dashboard-transport-session-cwd-set)
-                      (lambda (_client _cwd &rest args)
+           (cl-letf (((symbol-function 'hermes-chat--mutate-session)
+                      (hermes-test--cwd-set-as-mutate (lambda (_client _cwd &rest args)
                         (funcall (plist-get args :resolve)
-                                 `((cwd . ,directory))))))
+                                 `((cwd . ,directory)))))))
              (let ((file-name-handler-alist
                     (cons (cons (rx string-start "/ssh:example.org:")
                                 (lambda (&rest _)
@@ -2816,10 +2876,10 @@ of that row and no generation."
                (event-callback
                 (hermes-chat--transport-callback
                  (current-buffer) nil t hermes-chat--transport-generation)))
-           (cl-letf (((symbol-function 'hermes-dashboard-transport-session-cwd-set)
-                      (lambda (_client cwd &rest args)
+           (cl-letf (((symbol-function 'hermes-chat--mutate-session)
+                      (hermes-test--cwd-set-as-mutate (lambda (_client cwd &rest args)
                         (setq request (list cwd (plist-get args :session-id))
-                              resolve (plist-get args :resolve))))
+                              resolve (plist-get args :resolve)))))
                      ;; Keep the temp cwd's name independent of any VCS
                      ;; checkout enclosing TMPDIR.
                      ((symbol-function 'project-current) #'ignore))
@@ -2871,9 +2931,9 @@ of that row and no generation."
              (event-callback
               (hermes-chat--transport-callback
                (current-buffer) nil t hermes-chat--transport-generation)))
-         (cl-letf (((symbol-function 'hermes-dashboard-transport-session-cwd-set)
-                    (lambda (_client _cwd &rest args)
-                      (setq resolve (plist-get args :resolve)))))
+         (cl-letf (((symbol-function 'hermes-chat--mutate-session)
+                    (hermes-test--cwd-set-as-mutate (lambda (_client _cwd &rest args)
+                      (setq resolve (plist-get args :resolve))))))
            (hermes-chat-set-directory "C:/project")
            (when (eq schedule 'before-event)
              (setq hermes-chat--dashboard-active-session-id "sid-new"))
@@ -2912,10 +2972,10 @@ of that row and no generation."
                   (lambda (_prompt initial &rest _)
                     (setq prompt-default initial)
                     directory))
-                 ((symbol-function 'hermes-dashboard-transport-session-cwd-set)
-                  (lambda (_client cwd &rest args)
+                 ((symbol-function 'hermes-chat--mutate-session)
+                  (hermes-test--cwd-set-as-mutate (lambda (_client cwd &rest args)
                     (setq set-cwd cwd)
-                    (funcall (plist-get args :resolve) `((cwd . ,cwd))))))
+                    (funcall (plist-get args :resolve) `((cwd . ,cwd)))))))
          (hermes-chat-set-directory)
          (should (equal prompt-default ""))
          (should (equal set-cwd directory))
@@ -2933,17 +2993,101 @@ of that row and no generation."
              hermes-chat--dashboard-client client
              hermes-chat--dashboard-session-ready-p t
              hermes-chat--dashboard-active-session-id "sid")
-       (cl-letf (((symbol-function 'hermes-dashboard-transport-session-cwd-set)
-                  (lambda (_client cwd &rest args)
+       (cl-letf (((symbol-function 'hermes-chat--mutate-session)
+                  (hermes-test--cwd-set-as-mutate (lambda (_client cwd &rest args)
                     (setq request (list cwd (plist-get args :session-id)))
                     (funcall (plist-get args :resolve)
-                             `((cwd . ,directory))))))
+                             `((cwd . ,directory)))))))
          (hermes-chat-set-directory "C:/project")
          (should (equal request '("C:/project" "sid")))
          (should (equal hermes-chat--working-directory directory))
          (should (equal default-directory directory))
          (should (string-match-p (rx "[translated" (* nonl) "]")
                                  (buffer-name))))))))
+
+(defmacro hermes-test--with-workspace-wire (answers &rest body)
+  "Run BODY with the gateway answering each request by ANSWERS.
+ANSWERS is a function of (METHOD) returning (resolve . VALUE) or (reject .
+MESSAGE).  The requests sent are collected, oldest first, in `wire'."
+  (declare (indent 1))
+  `(let (wire)
+     (cl-letf (((symbol-function 'hermes-dashboard-transport-api-request-async)
+                #'hermes-test--workspace-snapshot)
+               ((symbol-function 'hermes-dashboard-transport-request)
+                (lambda (_client method params resolve reject)
+                  (setq wire (append wire (list (cons method params))))
+                  (let ((answer (funcall ,answers method)))
+                    (funcall (if (eq (car answer) 'reject) reject resolve)
+                             (cdr answer))))))
+       ,@body)))
+
+(ert-deftest hermes-chat-set-directory-sends-one-fenced-workspace-mutation ()
+  "The live road sends one `session.mutate' `workspace' frame with the fence."
+  (let ((client (hermes-test--dashboard-client)))
+    (hermes-test-with-chat-buffer
+     (setq hermes-chat--dashboard-client client
+           hermes-chat--dashboard-session-ready-p t
+           hermes-chat--dashboard-active-session-id "sid")
+     (hermes-test--with-workspace-wire
+         (lambda (method)
+           (if (equal method "session.info")
+               '(resolve . ((cwd . "/srv/new")))
+             '(resolve . ((ok . t)))))
+       (hermes-chat-set-directory "/srv/new")
+       (should (equal (mapcar #'car wire) '("session.mutate" "session.info")))
+       (should (equal (hermes-transport--get (cdar wire) 'session_id) "sid"))
+       (hermes-test--should-workspace-frame (cdar wire) "/srv/new")))))
+
+(ert-deftest hermes-chat-fresh-workspace-sends-one-fenced-workspace-mutation ()
+  "The fresh-chat road pushes the chosen folder as a fenced `workspace' frame."
+  (let ((client (hermes-test--dashboard-client)))
+    (hermes-test-with-chat-buffer
+     (setq hermes-chat--dashboard-client client
+           hermes-chat--dashboard-active-session-id "sid"
+           hermes-chat--dashboard-create-cwd "/chosen")
+     (hermes-test--with-workspace-wire
+         (lambda (method)
+           (if (equal method "session.info")
+               '(resolve . ((cwd . "/canonical/chosen")))
+             '(resolve . ((ok . t)))))
+       (hermes-chat--dashboard-apply-create-overrides
+        client #'ignore hermes-chat--lifecycle-generation #'ignore)
+       (should (equal (mapcar #'car wire) '("session.mutate" "session.info")))
+       (hermes-test--should-workspace-frame (cdar wire) "/chosen")
+       (should (equal hermes-chat--working-directory "/canonical/chosen"))))))
+
+(ert-deftest hermes-chat-set-directory-prints-the-backend-refusal ()
+  "A refused workspace mutation prints the backend's message as the error line."
+  (let ((client (hermes-test--dashboard-client)))
+    (hermes-test-with-chat-buffer
+     (setq hermes-chat--dashboard-client client
+           hermes-chat--dashboard-session-ready-p t
+           hermes-chat--dashboard-active-session-id "sid"
+           hermes-chat--working-directory "/srv/old")
+     (hermes-test--with-workspace-wire
+         (lambda (_method) '(reject . "session busy"))
+       (hermes-chat-set-directory "/srv/new")
+       (should (equal (mapcar #'car wire) '("session.mutate")))
+       (should (string-match-p "session busy" (buffer-string)))
+       (should (equal hermes-chat--working-directory "/srv/old"))))))
+
+(ert-deftest hermes-chat-set-directory-header-follows-the-read-back ()
+  "After the mutation resolves, the directory is the one `session.info' reports."
+  (let ((client (hermes-test--dashboard-client)))
+    (hermes-test-with-chat-buffer
+     (setq hermes-chat--dashboard-client client
+           hermes-chat--dashboard-session-ready-p t
+           hermes-chat--dashboard-active-session-id "sid"
+           hermes-chat--working-directory "/srv/old")
+     (hermes-test--with-workspace-wire
+         (lambda (method)
+           (if (equal method "session.info")
+               '(resolve . ((cwd . "/mnt/translated")))
+             '(resolve . ((cwd . "/srv/new")))))
+       (hermes-chat-set-directory "/srv/new")
+       (should (equal hermes-chat--working-directory "/mnt/translated"))
+       (should (string-match-p "Working directory: /mnt/translated"
+                               (buffer-string)))))))
 
 (ert-deftest hermes-chat-directory-parent-handles-instance-path-syntax ()
   "Parent navigation is lexical for Unix and Windows instance paths."
@@ -2964,9 +3108,9 @@ of that row and no generation."
            hermes-chat--dashboard-client client
            hermes-chat--dashboard-session-ready-p t
            hermes-chat--dashboard-active-session-id "sid-old")
-     (cl-letf (((symbol-function 'hermes-dashboard-transport-session-cwd-set)
-                (lambda (_client _cwd &rest args)
-                  (setq reject (plist-get args :reject))))
+     (cl-letf (((symbol-function 'hermes-chat--mutate-session)
+                (hermes-test--cwd-set-as-mutate (lambda (_client _cwd &rest args)
+                  (setq reject (plist-get args :reject)))))
                ((symbol-function 'hermes-chat--command-error)
                 (lambda (message) (setq surfaced message))))
        (hermes-chat-set-directory "/srv/new")
@@ -2985,9 +3129,9 @@ of that row and no generation."
            hermes-chat--dashboard-client client
            hermes-chat--dashboard-session-ready-p t
            hermes-chat--dashboard-active-session-id "sid-old")
-     (cl-letf (((symbol-function 'hermes-dashboard-transport-session-cwd-set)
-                (lambda (_client _cwd &rest args)
-                  (setq resolve (plist-get args :resolve)))))
+     (cl-letf (((symbol-function 'hermes-chat--mutate-session)
+                (hermes-test--cwd-set-as-mutate (lambda (_client _cwd &rest args)
+                  (setq resolve (plist-get args :resolve))))))
        (hermes-chat-set-directory "/srv/new")
        (setq hermes-chat--dashboard-active-session-id "sid-new")
        (funcall resolve '((cwd . "/srv/new")))
@@ -3039,11 +3183,11 @@ of that row and no generation."
                                               "/srv/project"))
                                 (eq (plist-get choice :action) 'select))))
                           candidates))))
-                 ((symbol-function 'hermes-dashboard-transport-session-cwd-set)
-                  (lambda (_client cwd &rest args)
+                 ((symbol-function 'hermes-chat--mutate-session)
+                  (hermes-test--cwd-set-as-mutate (lambda (_client cwd &rest args)
                     (setq set-cwd (list cwd (plist-get args :session-id)))
                     (funcall (plist-get args :resolve)
-                             `((cwd . ,local-directory))))))
+                             `((cwd . ,local-directory)))))))
          (hermes-chat-set-directory)
          (should (equal (reverse requests)
                         (list (list "GET" "/api/fs/list" "/srv" client)
@@ -3066,11 +3210,11 @@ of that row and no generation."
                 (lambda (_prompt initial &rest _)
                   (setq prompt-default initial)
                   "/opt/manual"))
-               ((symbol-function 'hermes-dashboard-transport-session-cwd-set)
-                (lambda (_client cwd &rest args)
+               ((symbol-function 'hermes-chat--mutate-session)
+                (hermes-test--cwd-set-as-mutate (lambda (_client cwd &rest args)
                   (setq set-cwd (list cwd (plist-get args :session-id)))
                   (funcall (plist-get args :resolve)
-                           '((cwd . "/opt/manual"))))))
+                           '((cwd . "/opt/manual")))))))
        (hermes-chat-set-directory)
        (should (equal prompt-default "/srv"))
        (should (equal set-cwd '("/opt/manual" "sid")))
@@ -3117,8 +3261,8 @@ of that row and no generation."
                         (lambda (candidate)
                           (eq (plist-get (cdr candidate) :action) 'browse))
                         candidates))))
-               ((symbol-function 'hermes-dashboard-transport-session-cwd-set)
-                (lambda (&rest _) (setq set-cwd t))))
+               ((symbol-function 'hermes-chat--mutate-session)
+                (hermes-test--cwd-set-as-mutate (lambda (&rest _) (setq set-cwd t)))))
        (hermes-chat-set-directory)
        (should (equal requests '("/srv")))
        (should-not set-cwd)
@@ -3140,8 +3284,8 @@ of that row and no generation."
                 (lambda (&rest _)
                   (setq hermes-chat--dashboard-active-session-id "sid-new")
                   "/opt/project"))
-               ((symbol-function 'hermes-dashboard-transport-session-cwd-set)
-                (lambda (&rest _) (setq set-cwd t))))
+               ((symbol-function 'hermes-chat--mutate-session)
+                (hermes-test--cwd-set-as-mutate (lambda (&rest _) (setq set-cwd t)))))
        (hermes-chat-set-directory)
        (should (= requests 1))
        (should-not set-cwd)
