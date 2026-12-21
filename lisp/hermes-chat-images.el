@@ -8,11 +8,12 @@
 
 ;;; Commentary:
 
-;; Keep image bytes local until submission.  The released HTTP upload only
-;; writes a remote file; image.attach then stages that returned path for the
-;; next prompt.  These operations are not atomic.  Retain every send in an
-;; owned recovery buffer, including acknowledged sends: interrupt can discard
-;; a backend queue after acknowledgment.  Recovery is manual, never replay.
+;; Keep image bytes local until submission.  Send sends each image as one
+;; image.attach_bytes request, which stages it on the gateway for the
+;; session's next plain prompt.submit.  These operations are not atomic.
+;; Retain every send in an owned recovery buffer, including acknowledged
+;; sends: interrupt can discard a backend queue after acknowledgment.
+;; Recovery is manual, never replay.
 ;; Recovery buffers survive chat teardown, but not Emacs exit.  Keep image
 ;; sessions exclusive to this Emacs instance: backend staging is shared with
 ;; all senders and is not an image-and-text transaction.  Streaming acceptance
@@ -22,7 +23,7 @@
 ;; later without correlated turn IDs, so they retain image-only uncertainty.
 ;; Text uncertainty blocks images but leaves ordinary text recovery available.
 ;; Failure or interruption requires manual recovery
-;; into a new session.  Uploaded remote files are not deleted or auto-detached:
+;; into a new session.  Staged remote files are not deleted or auto-detached:
 ;; a lost response cannot prove which paths were staged or already consumed.
 ;; Local limits are 2 MiB/image, eight images/message, and 32 MiB/64 recovery
 ;; records per chat.  Native PNG clipboard support is optional; use a file when
@@ -557,7 +558,9 @@ Draft and pending records must be removed through their owning chat."
           (setf (plist-get record :state) 'uncertain))))))
 
 (defun hermes-chat--images-prepare (client record context continue reject)
-  "Upload RECORD bytes for CLIENT and CONTEXT, then call CONTINUE.
+  "Stage RECORD bytes for CLIENT and CONTEXT, then call CONTINUE.
+One `image.attach_bytes' per image stages it for the session's next plain
+`prompt.submit'; the backend's answer alone proves each one.
 REJECT receives only a fixed safe message.  Every callback proves the original
 buffer, lifetime, client, session and submit context.  Uncertain attachment
 failures are not retried; retained records permit explicit manual recovery."
@@ -565,7 +568,8 @@ failures are not retried; retained records permit explicit manual recovery."
         (lifetime hermes-chat--lifecycle-generation)
         (generation hermes-chat--transport-generation)
         (session hermes-chat--dashboard-active-session-id)
-        (profile hermes-chat--profile))
+        (profile hermes-chat--profile)
+        (staged nil))
     (cl-labels
         ((current-p ()
            (and (buffer-live-p buffer)
@@ -577,64 +581,51 @@ failures are not retried; retained records permit explicit manual recovery."
                        (equal session hermes-chat--dashboard-active-session-id)
                        (equal profile hermes-chat--profile)
                        (eq context hermes-chat--unsettled-submit-context)))))
-         (fail (&rest _)
+         (fail (&optional message)
            (when (current-p)
              (with-current-buffer buffer
-               (if (eq (plist-get record :state) 'uploading)
+               ;; Only the backend's own refusal of the first image proves
+               ;; that nothing was staged; a lost answer proves nothing.
+               (if (and (null staged) (stringp message)
+                        (get-text-property 0 'hermes-rpc-code message))
                    (progn (setf (plist-get record :state) 'local)
                           (hermes-chat--images-release record)
-                          (funcall reject "Image upload failed; bytes retained in queue"))
+                          (funcall reject "Image stage refused; bytes retained in queue"))
                  (setf (plist-get record :state) 'uncertain)
                  (funcall reject "Image send uncertain; bytes retained in image recovery")))))
-         (attach (paths)
+         (attach (images)
            (when (current-p)
              (with-current-buffer buffer
-               (if (null paths)
+               (if (null images)
                    (progn (setf (plist-get record :state) 'submitted)
                           (funcall continue))
                  (setf (plist-get record :state) 'attaching)
                  (condition-case nil
-                     (hermes-dashboard-transport-image-attach
-                      client (car paths) :session-id session
+                     (hermes-dashboard-transport-image-attach-bytes
+                      client
+                      (base64-encode-string (plist-get (car images) :bytes) t)
+                      (concat (md5 (format "%s:%s:%s" (emacs-pid) (current-time) (random)))
+                              (pcase (plist-get (car images) :mime)
+                                ("image/jpeg" ".jpg") ("image/gif" ".gif")
+                                ("image/webp" ".webp") (_ ".png")))
+                      :profile profile :session-id session
                       :resolve (lambda (result)
                                  (when (current-p)
-                                   (if (and (eq t (hermes-transport--get result 'attached))
-                                            (equal (car paths) (hermes-transport--get result 'path)))
-                                       (attach (cdr paths))
-                                     (fail))))
+                                   (let ((path (hermes-transport--get result 'path)))
+                                     (if (and (eq t (hermes-transport--get result 'attached))
+                                              (stringp path) (string-prefix-p "/" path)
+                                              (not (string-match-p "[\0\n\r]" path)))
+                                         (progn (setq staged t)
+                                                (attach (cdr images)))
+                                       (fail)))))
                       :reject #'fail)
-                   (error (fail)))))))
-         (upload (images paths)
-           (when (current-p)
-             (with-current-buffer buffer
-               (if (null images)
-                   (attach (reverse paths))
-                 (let* ((image (car images))
-                        (data (concat "data:" (plist-get image :mime) ";base64,"
-                                      (base64-encode-string (plist-get image :bytes) t))))
-                   (condition-case nil
-                       (hermes--promise-then
-                        (hermes-dashboard-transport-api-request-async
-                         "POST" "/api/chat/image-upload" :client client
-                         :query (and profile `((profile . ,profile)))
-                         :body `((data_url . ,data) (filename . "image"))
-                         :secrets (list data) :timeout 60)
-                        (lambda (result)
-                          (when (current-p)
-                            (let ((path (hermes-transport--get result 'path)))
-                              (if (and (eq t (hermes-transport--get result 'ok))
-                                       (stringp path) (string-prefix-p "/" path)
-                                       (not (string-match-p "[\0\n\r]" path)))
-                                  (upload (cdr images) (cons path paths))
-                                (fail)))))
-                        #'fail)
-                     (error (fail)))))))))
+                   (error (fail))))))))
       (if (not (eq (plist-get record :state) 'local))
           (funcall reject "Image send cannot be retried automatically; use image recovery")
         (if (or (hermes-chat--images-inhibit)
                 (gethash (hermes-chat--image-session-key) hermes-chat--image-prior-submits))
             (funcall reject "Prior session submission pending or uncertain; images retained")
-          (setf (plist-get record :state) 'uploading
+          (setf (plist-get record :state) 'attaching
                 (plist-get record :session-id) session
                 (plist-get record :session-key) (hermes-chat--image-session-key)
                 (plist-get record :owner) buffer
@@ -643,7 +634,7 @@ failures are not retried; retained records permit explicit manual recovery."
                 (plist-get record :generation) generation
                 (plist-get record :assistant-id) (plist-get context :assistant-id))
           (puthash (plist-get record :session-key) record hermes-chat--image-session-blocks)
-          (upload (plist-get record :images) nil))))))
+          (attach (plist-get record :images)))))))
 
 (provide 'hermes-chat-images)
 ;;; hermes-chat-images.el ends here
