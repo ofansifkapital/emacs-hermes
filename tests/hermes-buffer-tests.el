@@ -121,36 +121,6 @@ NO-FILE leaves it as an ordinary buffer rather than a visited file."
         (with-current-buffer buffer (set-buffer-modified-p nil))
         (kill-buffer buffer)))))
 
-(ert-deftest hermes-buffer-provider-accounts-and-oauth-preserve-collisions ()
-  "Public account browsing and row activation preserve colliding views."
-  (let ((provider '((id . "example") (name . "Example")
-                    (flow . "device_code")))
-        (instance (hermes-instance-resolve)))
-    (cl-letf (((symbol-function 'hermes-browser--run-on-client) #'ignore))
-      (hermes-buffer-test--collision
-       "*Hermes Provider Accounts*"
-       (lambda ()
-         (save-current-buffer (hermes-onboarding-oauth-connect)
-                              (window-buffer (selected-window))))))
-    (with-temp-buffer
-      (hermes-provider-accounts-mode)
-      (hermes-provider-accounts--render `((providers . (,provider))))
-      (goto-char (point-min))
-      (let ((accounts (current-buffer)))
-        (cl-letf (((symbol-function 'hermes-browser--existing-client)
-                   (lambda ()
-                     (make-hermes-dashboard-transport-client
-                      :base-url "https://fixture.invalid")))
-                  ((symbol-function 'hermes-onboarding--oauth-start)
-                   (lambda (&rest _) (hermes--promise-make))))
-          (hermes-buffer-test--collision
-           (hermes-onboarding--oauth-buffer-name instance)
-           (lambda ()
-             (save-current-buffer
-               (with-current-buffer accounts
-                 (call-interactively #'hermes-onboarding-provider-account-act))
-               (window-buffer (selected-window))))))))))
-
 (ert-deftest hermes-buffer-dashboard-reuse-keeps-one-timer ()
   "Successive public openings keep one owned dashboard timer."
   (let ((before (buffer-list))
@@ -217,35 +187,6 @@ NO-FILE leaves it as an ordinary buffer rather than a visited file."
      "*Hermes Profiles*"
      (lambda () (save-current-buffer (hermes-list-profiles) (current-buffer)))
      #'hermes-profiles-mode t)))
-
-(ert-deftest hermes-buffer-oauth-reassociation-retires-pending-result ()
-  "An OAuth result cannot overwrite a status view adopted as a user file."
-  (let ((before (buffer-list)) callback)
-    (unwind-protect
-        (cl-letf (((symbol-function 'hermes-browser--existing-client)
-                   (lambda ()
-                     (make-hermes-dashboard-transport-client
-                      :base-url "https://fixture.invalid")))
-                  ((symbol-function 'hermes-onboarding--oauth-start)
-                   (lambda (&rest _) (setq callback (hermes--promise-make)))))
-          (with-temp-buffer
-            (hermes-provider-accounts-mode)
-            (hermes-provider-accounts--render
-             '((providers . (((id . "example") (name . "Example")
-                              (flow . "device_code"))))))
-            (goto-char (point-min))
-            (call-interactively #'hermes-onboarding-provider-account-act))
-          (let ((view (window-buffer (selected-window))))
-            (with-current-buffer view
-              (set-visited-file-name "/nonexistent/hermes-oauth.txt" t)
-              (set-visited-file-name nil t)
-              (let ((inhibit-read-only t)) (erase-buffer) (insert "User text")))
-            (hermes--promise-resolve
-             callback '((status . "pending") (session_id . "old-flow")))
-            (should (equal "User text" (with-current-buffer view (buffer-string))))))
-      (dolist (buffer (seq-difference (buffer-list) before))
-        (with-current-buffer buffer (set-buffer-modified-p nil))
-        (kill-buffer buffer)))))
 
 (ert-deftest hermes-buffer-memory-entry-preserves-same-mode-file ()
   "The custom memory entry cannot infer ownership from its current mode."

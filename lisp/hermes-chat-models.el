@@ -327,23 +327,6 @@ identity is part of the selection."
                            hermes-chat--create-overrides-retry-session-id)))
       (user-error "Reconnect or resume this chat before changing its settings"))))
 
-(defun hermes-chat--snapshot-missing-p (reason path)
-  "Return non-nil when REASON is a missing-snapshot error for PATH."
-  (and (stringp reason)
-       (or (string-match-p "(HTTP 404): Not Found\\'" reason)
-           (string-suffix-p
-            (concat "(HTTP 404): No such API endpoint: " path)
-            reason))))
-
-(defun hermes-chat--set-model-legacy
-    (client session-id candidate confirm resolve reject)
-  "Set CANDIDATE on CLIENT's SESSION-ID through `config.set'.
-CONFIRM acknowledges a pricier model; RESOLVE and REJECT settle it."
-  (hermes-dashboard-transport-config-set
-   client "model" (hermes-chat--model-config-value candidate)
-   :session-id session-id :confirm-expensive-model confirm
-   :resolve resolve :reject reject))
-
 (defun hermes-chat--mutation-snapshot-path (session-id)
   "Return the REST path of SESSION-ID's mutation snapshot."
   (concat "/api/sessions/"
@@ -417,39 +400,15 @@ commits with the model."
                `((reasoning . ,(plist-get candidate :reasoning))))
           (and (stringp confirm) `((confirm . ,confirm)))))
 
-(defun hermes-chat--send-model-mutation
-    (client session-id candidate confirm snapshot resolve reject)
-  "Send CLIENT's model mutation for SESSION-ID, fenced by SNAPSHOT.
-CANDIDATE is the model plist; CONFIRM, a string, is the owner's token
-after an accepted guarded target.  RESOLVE and REJECT settle it.  A
-backend without the method falls back to `config.set'."
-  (hermes-chat--send-session-mutation
-   client session-id "model"
-   (hermes-chat--model-mutation-payload candidate confirm)
-   snapshot resolve
-   (lambda (message)
-     (if (eql (get-text-property 0 'hermes-rpc-code message) -32601)
-         (hermes-chat--set-model-legacy
-          client session-id candidate confirm resolve reject)
-       (funcall reject message)))))
-
 (defun hermes-chat--mutate-model
     (client session-id candidate confirm resolve reject)
   "Switch the model of CLIENT's SESSION-ID to CANDIDATE.
 CONFIRM is the owner's confirmation token; RESOLVE and REJECT settle
 the switch."
-  (let ((path (hermes-chat--mutation-snapshot-path session-id)))
-    (hermes-chat--mutate-session
-     client session-id "model"
-     (hermes-chat--model-mutation-payload candidate confirm)
-     resolve
-     (lambda (message)
-       (if (or (hermes-chat--snapshot-missing-p message path)
-               (eql (get-text-property 0 'hermes-rpc-code message)
-                    -32601))
-           (hermes-chat--set-model-legacy
-            client session-id candidate confirm resolve reject)
-         (funcall reject message))))))
+  (hermes-chat--mutate-session
+   client session-id "model"
+   (hermes-chat--model-mutation-payload candidate confirm)
+   resolve reject))
 
 (cl-defun hermes-chat--dashboard-switch-model
     (client key value &key session-id confirm-expensive-model candidate
@@ -671,10 +630,9 @@ reconnect or resume first, except for an owned failed-create retry."
         (hermes-chat--request-model-switch client invocation)))))
 
 ;; Reused from `hermes-onboarding'.  That module requires `hermes-browser',
-;; which requires this file, so it is loaded lazily inside the commands below to
+;; which requires this file, so it is loaded lazily inside the function below to
 ;; avoid a load-time cycle; by then this file is already provided.
 (declare-function hermes-onboarding--read-key "hermes-onboarding")
-(declare-function hermes-onboarding--choose-provider "hermes-onboarding")
 
 (defun hermes-chat--find-provider (result slug)
   "Return the provider row in `model.options' RESULT whose slug is SLUG."
@@ -718,32 +676,6 @@ it to apply the model the user originally chose.  CONTEXT retains its owner."
                  (when (hermes-chat--model-switch-current-p context)
                    (hermes-chat--in-buffer buffer
                      (hermes-chat--command-error message))))))))
-
-(defun hermes-chat-connect-provider ()
-  "Connect an API-key provider to the current Hermes chat session.
-Pick an unauthenticated provider and paste its key; the dashboard saves it
-against this session's live agent."
-  (interactive nil hermes-chat-mode)
-  (unless (hermes-chat--dashboard-client-live-p hermes-chat--dashboard-client)
-    (user-error "Connect this chat (send a message) before connecting a provider"))
-  (require 'hermes-onboarding)
-  (let ((buffer (current-buffer))
-        (client hermes-chat--dashboard-client)
-        (context (hermes-chat--model-switch-context)))
-    (hermes-dashboard-transport-model-options-cached
-     client
-     :session-id hermes-chat--dashboard-active-session-id
-     :resolve (lambda (result)
-                (hermes-chat--in-buffer buffer
-                  (when (hermes-chat--model-switch-current-p context)
-                    (let ((provider (hermes-onboarding--choose-provider result)))
-                      (when (hermes-chat--model-switch-current-p context)
-                        (hermes-chat--connect-provider-candidate
-                         buffer client provider))))))
-     :reject (lambda (message)
-               (hermes-chat--in-buffer buffer
-                 (when (hermes-chat--model-switch-current-p context)
-                   (hermes-chat--command-error message)))))))
 
 (provide 'hermes-chat-models)
 ;;; hermes-chat-models.el ends here

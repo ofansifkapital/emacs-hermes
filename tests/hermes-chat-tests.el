@@ -2348,7 +2348,6 @@ DEL still keeps its global deleting meaning there."
                       ("S S" hermes-list-sessions)
                       ("M m" hermes-chat-switch-model)
                       ("M e" hermes-chat-set-reasoning)
-                      ("M K" hermes-chat-connect-provider)
                       ("w w" hermes-chat-set-directory)
                       ("w b" hermes-switch-to-chat)
                       ("w P" hermes-chat-queue-panel)
@@ -2356,9 +2355,7 @@ DEL still keeps its global deleting meaning there."
                       ("B W" hermes-chat-work)
                       ("X W" hermes-chat-work)
                       ("X h" hermes-chat-session-details)
-                      ("X x" hermes-dashboard-reconnect)
-                      ("X u" hermes-chat-show-usage)
-                      ("X t" hermes-chat-show-status)))
+                      ("X x" hermes-dashboard-reconnect)))
         (let (called)
           (cl-letf (((symbol-function (cadr path))
                      (lambda () (interactive) (setq called (current-buffer))))
@@ -3535,51 +3532,6 @@ DEL still keeps its global deleting meaning there."
               (hermes-chat-send)
               (should-not create-profile))
           (kill-buffer buffer))))))
-
-(ert-deftest hermes-chat-usage-content-formats-counts-and-credits ()
-  "Usage text carries the four counters and appends credit lines."
-  (should (equal (hermes-chat--usage-content
-                  '((calls . 3) (input . 100) (output . 50) (total . 150)
-                    (credits_lines . ("Nous: 1.2 credits left"))))
-                 "Usage: 3 calls — input 100, output 50, total 150 tokens\nNous: 1.2 credits left"))
-  (should (equal (hermes-chat--usage-content '())
-                 "Usage: 0 calls — input 0, output 0, total 0 tokens")))
-
-(ert-deftest hermes-chat-show-usage-inserts-panel-for-session ()
-  "The usage command fetches `session.usage' for the attached session."
-  (let (seen-session)
-    (cl-letf (((symbol-function 'hermes-dashboard-transport-session-usage)
-               (lambda (_client &rest args)
-                 (setq seen-session (plist-get args :session-id))
-                 (funcall (plist-get args :resolve)
-                          '((calls . 2) (input . 10) (output . 5) (total . 15))))))
-      (hermes-test-with-chat-buffer
-       (setq hermes-chat--dashboard-client
-             (hermes-test--dashboard-client)
-             hermes-chat--dashboard-session-ready-p t
-             hermes-chat--dashboard-active-session-id "sid-usage")
-       (cl-letf (((symbol-function 'hermes-chat--dashboard-control-client)
-                  (lambda () hermes-chat--dashboard-client)))
-         (hermes-chat-show-usage))
-       (should (equal seen-session "sid-usage"))
-       (should (string-match-p "Usage: 2 calls" (buffer-string)))))))
-
-(ert-deftest hermes-chat-show-usage-ignores-stale-session ()
-  "A late usage result cannot render into a replacement session."
-  (let (resolve)
-    (cl-letf (((symbol-function 'hermes-dashboard-transport-session-usage)
-               (lambda (_client &rest args)
-                 (setq resolve (plist-get args :resolve))))
-              ((symbol-function 'hermes-chat--dashboard-control-client)
-               (lambda () hermes-chat--dashboard-client)))
-      (hermes-test-with-chat-buffer
-       (setq hermes-chat--dashboard-client (hermes-test--dashboard-client)
-             hermes-chat--dashboard-session-ready-p t
-             hermes-chat--dashboard-active-session-id "sid-old")
-       (hermes-chat-show-usage)
-       (setq hermes-chat--dashboard-active-session-id "sid-new")
-       (funcall resolve '((calls . 2) (input . 10) (output . 5) (total . 15)))
-       (should-not (string-match-p "Usage:" (buffer-string)))))))
 
 (ert-deftest hermes-chat-notification-clear-adds-no-transcript-entry ()
   "notification.clear retracts a keyed notice; it must not render an entry."

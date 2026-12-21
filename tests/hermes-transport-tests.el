@@ -849,19 +849,6 @@
               (provider . "xai-oauth") (reasoning . "high")
               (service_tier . "priority") (source . "tui"))))))
 
-(ert-deftest hermes-dashboard-rpc-session-cwd-set-sends-session-and-directory ()
-  "Changing a session directory sends its live session id and cwd."
-  (let (request)
-    (cl-letf (((symbol-function 'hermes-dashboard-transport-request)
-               (lambda (_client method params &rest _)
-                 (setq request (cons method params)))))
-      (hermes-dashboard-transport-session-cwd-set
-       'client "/tmp/project" :session-id "sid"))
-    (should
-     (equal request
-            '("session.cwd.set" (session_id . "sid")
-              (cwd . "/tmp/project"))))))
-
 (ert-deftest hermes-dashboard-rpc-session-create-omits-unreleased-cwd-explicit ()
   "Keep cwd while dropping an unsupported key through actual JSON encoding."
   (dolist (explicit '(nil t :false))
@@ -880,21 +867,6 @@
         (should (equal (hermes-transport--get params 'profile) "default"))
         (should (equal (hermes-transport--get params 'source) "tui"))
         (should-not (hermes-transport--field-present-p params 'cwd_explicit))))))
-
-(ert-deftest hermes-dashboard-rpc-session-compress-sends-session-and-focus ()
-  "`session.compress' sends the live session id and optional focus topic."
-  (let (requests)
-    (cl-letf (((symbol-function 'hermes-dashboard-transport-request)
-               (lambda (_client method params &rest _)
-                 (push (cons method params) requests))))
-      (hermes-dashboard-transport-session-compress 'client :session-id "sid")
-      (hermes-dashboard-transport-session-compress
-       'client :session-id "sid" :focus-topic "keep blobs"))
-    (should
-     (equal (nreverse requests)
-            '(("session.compress" (session_id . "sid"))
-              ("session.compress" (session_id . "sid")
-               (focus_topic . "keep blobs")))))))
 
 (ert-deftest hermes-dashboard-rpc-config-set-scopes-live-session ()
   "Config writes preserve the Dashboard session."

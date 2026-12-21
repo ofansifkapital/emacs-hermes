@@ -232,31 +232,6 @@
         (should (string-match-p "using read-only list" message-text))
         (should (equal result '((skills . nil))))))))
 
-(ert-deftest hermes-inventory-toolset-toggle-sends-tools-configure ()
-  "Inventory toolset actions go through `tools.configure' with safe actions.
-Toolset toggles are global configuration: no `:session-id' is sent."
-  :tags '(shared-socket-isolation)
-  (let (names action session done-called reverted)
-    (cl-letf (((symbol-function 'hermes-browser--with-client)
-               (lambda (fn)
-                 (let ((client (hermes-test--dashboard-client)))
-                   (funcall fn client (lambda () (setq done-called t))))))
-              ((symbol-function 'hermes-dashboard-transport-tools-configure)
-               (lambda (_client ns act &rest args)
-                 (setq names ns action act session (plist-get args :session-id))
-                 (funcall (plist-get args :resolve) '((reset . t)))))
-              ((symbol-function 'hermes-inventory--revert)
-               (lambda (&rest _) (setq reverted t)))
-              ((symbol-function 'message) #'ignore))
-      (with-temp-buffer
-        (hermes-inventory-mode)
-        (hermes-inventory--set-toolset-enabled "terminal" nil))
-      (should done-called)
-      (should reverted)
-      (should (equal names '("terminal")))
-      (should (equal action "disable"))
-      (should-not session))))
-
 (ert-deftest hermes-inventory-skill-toggle-posts-rest-json-boolean ()
   "Inventory skill actions use the dashboard REST toggle endpoint, no CLI shellout."
   (let (method path body requested-client done-called reverted)
@@ -308,7 +283,7 @@ Toolset toggles are global configuration: no `:session-id' is sent."
                (lambda (make-promise &optional on-success _on-error)
                  (hermes--promise-then (funcall make-promise 'fake-client)
                                        on-success)))
-              ((symbol-function 'hermes-dashboard-transport-call-fn)
+              ((symbol-function 'hermes-dashboard-transport-api-request-async)
                (lambda (&rest _) promise))
               ((symbol-function 'hermes-inventory--revert)
                (lambda (&rest _) (setq refreshed (current-buffer))))
@@ -319,8 +294,8 @@ Toolset toggles are global configuration: no `:session-id' is sent."
               (with-current-buffer origin
                 (hermes-inventory-mode)
                 (setq hermes-inventory--spec
-                      (assoc "Toolsets" hermes-inventory--specs))
-                (hermes-inventory--set-toolset-enabled "terminal" nil))
+                      (assoc "Skills" hermes-inventory--specs))
+                (hermes-inventory--set-skill-enabled "review" nil))
               (with-temp-buffer
                 (hermes--promise-resolve promise '((reset . t))))
               (should (eq refreshed origin)))
@@ -332,16 +307,16 @@ Toolset toggles are global configuration: no `:session-id' is sent."
     (cl-letf (((symbol-function 'hermes-browser--run-on-client)
                (lambda (make-promise &optional on-success _on-error)
                  (hermes--promise-then (funcall make-promise 'client) on-success)))
-              ((symbol-function 'hermes-dashboard-transport-call-fn)
+              ((symbol-function 'hermes-dashboard-transport-api-request-async)
                (lambda (&rest _) promise))
               ((symbol-function 'hermes-inventory--revert)
                (lambda (&rest _) (setq refreshed (current-buffer))))
               ((symbol-function 'message) #'ignore))
       (with-temp-buffer
         (hermes-inventory-mode)
-        (setq hermes-inventory--spec (assoc "Toolsets" hermes-inventory--specs))
+        (setq hermes-inventory--spec (assoc "Skills" hermes-inventory--specs))
         (let ((origin (current-buffer)))
-          (hermes-inventory--set-toolset-enabled "terminal" nil)
+          (hermes-inventory--set-skill-enabled "review" nil)
           (hermes-browser--next-request-generation)
           (hermes--promise-resolve promise '((reset . t)))
           (should (eq refreshed origin)))))))

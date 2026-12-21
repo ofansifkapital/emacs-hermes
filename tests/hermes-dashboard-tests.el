@@ -663,23 +663,6 @@
      client (alist-get 'id last-frame))
     (should (string-match-p "timed out" rejected))))
 
-(ert-deftest hermes-dashboard-transport-tools-configure-sends-action-payload ()
-  "The transport wrapper sends `tools.configure' names/action/session_id."
-  :tags '(shared-socket-isolation)
-  (let (method params)
-    (cl-letf (((symbol-function 'hermes-dashboard-transport-request)
-               (lambda (_client m p resolve _reject)
-                 (setq method m params p)
-                 (funcall resolve '((ok . t))))))
-      (let ((client (hermes-test--dashboard-client)))
-        (hermes-dashboard-transport-tools-configure
-         client '("terminal") "disable"
-         :session-id "sid-1" :resolve #'ignore :reject #'ignore))
-      (should (equal method "tools.configure"))
-      (should (equal (cdr (assq 'names params)) '("terminal")))
-      (should (equal (cdr (assq 'action params)) "disable"))
-      (should (equal (cdr (assq 'session_id params)) "sid-1")))))
-
 (ert-deftest hermes-dashboard-transport-skills-reload-sends-rpc ()
   "The transport wrapper sends `skills.reload' without shelling out."
   (let (method params resolved)
@@ -763,20 +746,15 @@
       (hermes-dashboard-transport-rollback-restore
        'client "checkpoint" :session-id "sid" :file-path "notes.org")
       (hermes-dashboard-transport-subagent-interrupt 'client "child" :session-id "sid")
-      (hermes-dashboard-transport-cron-manage
-       'client :action "pause" :name "nightly")
       (hermes-dashboard-transport-prompt-background
-       'client "audit" :session-id "sid")
-      (hermes-dashboard-transport-session-status 'client :session-id "sid"))
+       'client "audit" :session-id "sid"))
     (should
      (equal (nreverse requests)
             '(("setup.status")
               ("rollback.restore" (hash . "checkpoint")
                (session_id . "sid") (file_path . "notes.org"))
               ("subagent.interrupt" (session_id . "sid") (subagent_id . "child"))
-              ("cron.manage" (action . "pause") (name . "nightly"))
-              ("prompt.background" (session_id . "sid") (text . "audit"))
-              ("session.status" (session_id . "sid")))))))
+              ("prompt.background" (session_id . "sid") (text . "audit")))))))
 
 (ert-deftest hermes-dashboard-active-profile-uses-authenticated-rest-client ()
   "Active-profile lookup uses asynchronous REST with the supplied client."
@@ -3892,8 +3870,8 @@
                  (funcall resolve '((ok . t))))))
       (let ((client (make-hermes-dashboard-transport-client
                      :session-id "ambient-sid")))
-        (hermes-dashboard-transport-tools-configure
-         client '("terminal") "disable" :resolve #'ignore :reject #'ignore))
+        (hermes-dashboard-transport-subagent-tail
+         client "child" :resolve #'ignore :reject #'ignore))
       (should-not (assq 'session_id params)))))
 
 (ert-deftest hermes-dashboard-transport-session-rpc-forwards-explicit-session ()
@@ -3905,8 +3883,8 @@
                  (setq params p)
                  (funcall resolve '((ok . t))))))
       (let ((client (hermes-test--dashboard-client)))
-        (hermes-dashboard-transport-tools-configure
-         client '("terminal") "disable"
+        (hermes-dashboard-transport-subagent-tail
+         client "child"
          :session-id "explicit-sid" :resolve #'ignore :reject #'ignore))
       (should (equal (cdr (assq 'session_id params)) "explicit-sid")))))
 

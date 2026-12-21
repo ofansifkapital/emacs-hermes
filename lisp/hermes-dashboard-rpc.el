@@ -116,12 +116,6 @@ asynchronous result or error."
    resolve reject))
 
 (hermes-dashboard-transport-define-rpc
-    hermes-dashboard-transport-session-branch "session.branch"
-  "Branch CLIENT's live SESSION-ID, optionally assigning NAME.
-RESOLVE receives child identity and history; REJECT receives the error."
-  :keys (name) :session t)
-
-(hermes-dashboard-transport-define-rpc
     hermes-dashboard-transport-complete-path "complete.path"
   "Complete WORD in CLIENT's SESSION-ID and gateway CWD.
 RESOLVE receives backend items; REJECT receives the error."
@@ -162,15 +156,6 @@ surface as `emacs'; RESOLVE and REJECT receive the result or error."
   :params ((source . "emacs")))
 
 (hermes-dashboard-transport-define-rpc
-    hermes-dashboard-transport-session-cwd-set "session.cwd.set"
-  "Set CLIENT's live SESSION-ID working directory to CWD.
-The gateway rejects changes while the session is busy.  RESOLVE and REJECT
-receive the updated session info or error.
-No Hermes 1.0 gateway serves this method; the workspace goes through
-`session.mutate' (see `hermes-chat--mutate-workspace')."
-  :args (cwd) :session t)
-
-(hermes-dashboard-transport-define-rpc
     hermes-dashboard-transport-session-list "session.list"
   "Send a `session.list' request for CLIENT.
 LIMIT caps ordinary listing; TITLE requests exact lookup within PROFILE,
@@ -190,12 +175,6 @@ RESOLVE and REJECT receive the asynchronous result or error."
   "Send a `session.history' request for SESSION-ID on CLIENT.
 The handler always returns the full conversation (it reads no paging
 parameters).  RESOLVE and REJECT receive the result or error."
-  :args (session-id))
-
-(hermes-dashboard-transport-define-rpc
-    hermes-dashboard-transport-session-delete "session.delete"
-  "Send a `session.delete' request for SESSION-ID on CLIENT.
-RESOLVE and REJECT receive the asynchronous result or error."
   :args (session-id))
 
 (hermes-dashboard-transport-define-rpc
@@ -285,14 +264,6 @@ the asynchronous result or error."
   :args (slug api-key) :keys (session-id))
 
 (hermes-dashboard-transport-define-rpc
-    hermes-dashboard-transport-tools-configure "tools.configure"
-  "Send a `tools.configure' request for NAMES and ACTION on CLIENT.
-ACTION is `enable' or `disable'.  SESSION-ID scopes a live session reset when
-the dashboard backend supports it.  RESOLVE and REJECT receive the result or
-error."
-  :args (names action) :session t)
-
-(hermes-dashboard-transport-define-rpc
     hermes-dashboard-transport-skills-reload "skills.reload"
   "Send a `skills.reload' request for CLIENT.
 RESOLVE and REJECT receive the result or error.")
@@ -365,22 +336,6 @@ RESOLVE and REJECT receive the result or error."
   :args (subagent-id) :session t)
 
 (hermes-dashboard-transport-define-rpc
-    hermes-dashboard-transport-cron-manage "cron.manage"
-  "Send a `cron.manage' request for CLIENT.
-ACTION is one of list, add, remove, pause, or resume; NAME identifies the job;
-SCHEDULE and PROMPT are used by add.  RESOLVE and REJECT receive the result
-or error."
-  :keys (action name schedule prompt))
-
-(hermes-dashboard-transport-define-rpc
-    hermes-dashboard-transport-image-attach "image.attach"
-  "Attach backend-visible PATH to CLIENT's SESSION-ID.
-RESOLVE and REJECT receive the result or error.  Upload local bytes first.
-No Hermes 1.0 gateway serves this method; images go through
-`hermes-dashboard-transport-image-attach-bytes'."
-  :args (path) :session t)
-
-(hermes-dashboard-transport-define-rpc
     hermes-dashboard-transport-image-attach-bytes "image.attach_bytes"
   "Stage CONTENT-BASE64, named FILENAME, for CLIENT's SESSION-ID.
 PROFILE, when non-nil, names the chat's profile.  The gateway queues the
@@ -411,21 +366,6 @@ carries the assigned task id.  RESOLVE and REJECT receive the result or error."
   :args (text) :session t)
 
 (hermes-dashboard-transport-define-rpc
-    hermes-dashboard-transport-session-usage "session.usage"
-  "Request token usage for CLIENT's SESSION-ID via `session.usage'.
-The result carries `calls'/`input'/`output'/`total' counters and, when the
-account exposes them, `credits_lines'.  RESOLVE and REJECT receive the
-asynchronous result or error."
-  :session t)
-
-(hermes-dashboard-transport-define-rpc
-    hermes-dashboard-transport-session-status "session.status"
-  "Request the rendered status panel for CLIENT's SESSION-ID.
-The result carries a preformatted multi-line `output' string.  RESOLVE and
-REJECT receive the asynchronous result or error."
-  :session t)
-
-(hermes-dashboard-transport-define-rpc
     hermes-dashboard-transport-session-interrupt "session.interrupt"
   "Send `session.interrupt' for CLIENT's SESSION-ID or active session.
 When EXECUTION-GENERATION is non-nil it is sent as `execution_generation', the
@@ -453,14 +393,6 @@ serves it; a rename goes through `session.mutate'."
   :keys (title) :session t)
 
 (hermes-dashboard-transport-define-rpc
-    hermes-dashboard-transport-session-title-fetch "session.title"
-  "Fetch CLIENT's current SESSION-ID title via `session.title' without setting it.
-Omitting the title makes the gateway return the stored or auto-generated title.
-RESOLVE and REJECT receive the asynchronous result or error.  No Hermes 1.0
-gateway serves it; the title is read from `session.info'."
-  :session t)
-
-(hermes-dashboard-transport-define-rpc
     hermes-dashboard-transport-session-info "session.info"
   "Fetch CLIENT's SESSION-ID record via `session.info'.
 RESOLVE and REJECT receive the asynchronous result or error.  The Hermes 1.0
@@ -486,13 +418,6 @@ non-nil it is sent as `execution_generation', as `session.steer' does; nil
 sends the frame as before.  RESOLVE and REJECT receive the result or error."
   :keys (execution-generation)
   :args (text) :session t)
-
-(hermes-dashboard-transport-define-rpc
-    hermes-dashboard-transport-session-compress "session.compress"
-  "Compress CLIENT's SESSION-ID transcript via `session.compress'.
-FOCUS-TOPIC optionally focuses the summary.  RESOLVE and REJECT receive the
-asynchronous result or error."
-  :keys (focus-topic) :session t)
 
 (hermes-dashboard-transport-define-rpc
     hermes-dashboard-transport-handoff-request "handoff.request"

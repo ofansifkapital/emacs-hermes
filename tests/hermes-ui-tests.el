@@ -525,10 +525,9 @@
 
 ;;; Group: provider-onboarding auth gate
 
-(ert-deftest hermes-dashboard-onboarding-card-bound-to-e ()
-  "The onboarding action and the `e' key both reach the connect command."
-  (should (eq (keymap-lookup hermes-dashboard-mode-map "e")
-              #'hermes-onboarding-connect-provider))
+(ert-deftest hermes-dashboard-onboarding-card-reaches-connect-command ()
+  "The onboarding card runs the connect command; the menu no longer does."
+  (should-not (keymap-lookup hermes-dashboard-mode-map "e"))
   (should (eq (plist-get (hermes-dashboard--onboarding-node) :action)
               #'hermes-onboarding-connect-provider)))
 
@@ -814,7 +813,6 @@
                         ("v" "d" hermes-dashboard-disconnect)
                         ("b" "I" hermes-list-inventory)
                         ("b" "R" hermes-list-rollbacks)
-                        ("b" "A" hermes-list-subagents)
                         ("b" "C" hermes-list-crons)
                         ("b" "O" hermes-files)
                         ("b" "K" hermes-list-kanban)
@@ -825,8 +823,6 @@
                         ("z" "M" hermes-list-messaging-platforms)
                         ("z" "Z" hermes-config)
                         ("z" "J" hermes-list-plugins)
-                        ("z" "e" hermes-onboarding-connect-provider)
-                        ("z" "o" hermes-onboarding-oauth-connect)
                         ("z" "B" hermes-list-pairing)
                         ("z" "W" hermes-list-webhooks)
                         ("!" "G" hermes-system-status)
@@ -1038,7 +1034,6 @@
   "Native completion follows view modes, including derived and shared modes."
   (require 'hermes-preview)
   (require 'hermes-exec)
-  (require 'hermes-tool-setup)
   (let ((cases
          '((hermes-chat-send hermes-chat-mode)
            (hermes-chat-set-reasoning hermes-chat-mode)
@@ -1067,8 +1062,6 @@
            (hermes-kanban-log-next-hunk hermes-kanban-log-mode hermes-work-log-mode)
            (hermes-mcp-add hermes-mcp-mode)
            (hermes-messaging-set-env hermes-messaging-mode)
-           (hermes-onboarding-oauth-poll hermes-onboarding-oauth-mode)
-           (hermes-onboarding-provider-account-act hermes-provider-accounts-mode)
            (hermes-plugins-install hermes-plugins-mode)
            (hermes-profiles-set-model hermes-profiles-mode)
            (hermes-profiles-soul-save hermes-profiles-soul-mode)
@@ -1081,7 +1074,6 @@
            (hermes-chat-work hermes-chat-mode hermes-work-mode)
            (hermes-work-refresh hermes-work-mode hermes-work-detail-mode)
            (hermes-work-log-refresh hermes-work-log-mode)
-           (hermes-tool-setup-refresh hermes-tool-setup-mode)
            (hermes-admin-quit hermes-pairing-mode hermes-webhooks-mode)
            (hermes-webhooks-create hermes-webhooks-mode))))
     (with-temp-buffer
@@ -1162,7 +1154,6 @@
   (require 'hermes-capabilities)
   (require 'hermes-exec)
   (require 'hermes-files)
-  (require 'hermes-tool-setup)
   (with-temp-buffer
     (dolist (mode '(fundamental-mode text-mode hermes-chat-mode hermes-sessions-mode))
       (setq major-mode mode)
@@ -1170,9 +1161,9 @@
                         hermes-switch-to-chat hermes-chat-resume-session
                         hermes-command-palette hermes-list-sessions hermes-list-profiles
                         hermes-list-projects hermes-list-crons hermes-list-subagents
-                        hermes-list-provider-accounts hermes-list-rollbacks
-                        hermes-files hermes-config hermes-tool-setup
-                        hermes-onboarding-connect-provider hermes-onboarding-oauth-connect
+                        hermes-list-rollbacks
+                        hermes-files hermes-config
+                        hermes-onboarding-connect-provider
                         hermes-cron-create hermes-profiles-create
                         hermes-kanban-create-board hermes-kanban-create-task
                         hermes-kanban-create-triage-task hermes-kanban-diagnostics
@@ -1318,6 +1309,44 @@
             (setq major-mode mode)
             (should (command-completion-default-include-p command (current-buffer))))))
       (should (equal features loaded)))))
+
+(ert-deftest hermes-removed-chat-usage-and-status-panels-are-gone ()
+  "The usage and status panels left the chat's Inspect menu."
+  (dolist (fn '(hermes-chat-show-usage hermes-chat-show-status
+                hermes-dashboard-transport-session-usage
+                hermes-dashboard-transport-session-status))
+    (should-not (fboundp fn)))
+  (dolist (key '("u" "t"))
+    (should-not (keymap-lookup hermes-chat-info-map key))))
+
+(ert-deftest hermes-removed-provider-setup-surfaces-are-gone ()
+  "Provider setup commands, their menu keys and palette entries are gone."
+  (dolist (fn '(hermes-chat-connect-provider hermes-onboarding-oauth-connect
+                hermes-list-provider-accounts))
+    (should-not (fboundp fn)))
+  (should-not (keymap-lookup hermes-chat-model-map "K"))
+  (should-not (keymap-lookup hermes-dash-mgr-map "e"))
+  (should-not (keymap-lookup hermes-dash-mgr-map "o"))
+  (should-not (keymap-lookup hermes-dashboard-mode-map "e"))
+  (should-not (keymap-lookup hermes-dashboard-mode-map "o"))
+  (dolist (entry hermes-command-palette-commands)
+    (should-not (memq (cdr entry) '(hermes-onboarding-connect-provider
+                                    hermes-onboarding-oauth-connect)))))
+
+(ert-deftest hermes-removed-toolset-toggle-is-gone ()
+  "The Toolsets list is read-only: no configure command, no `c' key."
+  (dolist (fn '(hermes-inventory-configure-toolset
+                hermes-tool-setup-refresh
+                hermes-dashboard-transport-tools-configure))
+    (should-not (fboundp fn)))
+  (should-not (keymap-lookup hermes-inventory-mode-map "c")))
+
+(ert-deftest hermes-removed-instance-subagents-menu-entry-is-gone ()
+  "The main menu no longer lists instance-wide Subagents under `A'."
+  (dolist (map (list hermes-dash-chat-map hermes-dash-res-map
+                     hermes-dash-mgr-map hermes-dash-sys-map
+                     hermes-dashboard-mode-map))
+    (should-not (eq (keymap-lookup map "A") #'hermes-list-subagents))))
 
 (provide 'hermes-ui-tests)
 ;;; hermes-ui-tests.el ends here
