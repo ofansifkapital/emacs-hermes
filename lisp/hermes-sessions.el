@@ -859,13 +859,6 @@ INSTANCE is inherited from the session browser when provided."
   (and (stringp message)
        (string-match-p "session not found" (downcase message))))
 
-(defun hermes-sessions--method-unsupported-message-p (message)
-  "Return non-nil when MESSAGE refuses a method the backend does not serve.
-Both Hermes dispatch routes answer JSON-RPC -32601 for such a method, so the
-code property decides; the text is never parsed."
-  (and (stringp message) (> (length message) 0)
-       (eql (get-text-property 0 'hermes-rpc-code message) -32601)))
-
 (defun hermes-sessions--session-with-result (session result)
   "Return SESSION annotated with live ids from RESULT."
   (let ((live-id (hermes-transport--display-field result 'session_id)))
@@ -1092,8 +1085,7 @@ updated through REST (PATCH /api/sessions/ID) without attaching it."
 
 (defun hermes-sessions--title-promise (client session-id)
   "Return a promise of SESSION-ID's stored title record on CLIENT.
-`session.info' carries the stored `title'; the retired `session.title' read
-is not sent, as no Hermes 1.0 gateway serves it."
+`session.info' carries the stored `title'."
   (hermes-dashboard-transport-call-fn
    #'hermes-dashboard-transport-session-info
    client :session-id session-id))

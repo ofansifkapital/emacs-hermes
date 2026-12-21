@@ -1987,75 +1987,6 @@ recovery; it never falls back to an independent tool-capable background task."
       (hermes-chat--delete-input-tail))
     (hermes-chat--background-submit content (current-buffer) t)))
 
-(defun hermes-chat--branch-receipt-p (result parent)
-  "Return non-nil for a complete child RESULT belonging to PARENT."
-  (let ((live (hermes-transport--get result 'session_id))
-        (stored (hermes-transport--get result 'stored_session_id))
-        (messages (hermes-transport--get result 'messages)))
-    (and (stringp live) (not (string-empty-p live))
-         (stringp stored) (not (string-empty-p stored))
-         (not (equal stored parent))
-         (equal (hermes-transport--get result 'parent) parent)
-         (listp messages) messages
-         (seq-every-p (lambda (message)
-                        (pcase (hermes-transport--get message 'role)
-                          ((or "user" "assistant")
-                           (stringp (hermes-transport--get message 'text)))
-                          ("tool" (stringp (hermes-transport--get message 'name)))
-                          (_ nil)))
-                      messages))))
-
-(defun hermes-chat--adopt-branch (client result current-p)
-  "Open CLIENT's child RESULT while CURRENT-P retains parent authority.
-Hydrate in a fresh buffer; failed initialization never rewrites the parent
-or deletes the child already persisted by the backend."
-  (let ((instance hermes-instance)
-        (profile hermes-chat--profile)
-        (mode hermes-chat--resolved-start-mode)
-        (parent (current-buffer))
-        (child (generate-new-buffer hermes-chat-buffer-name))
-        claim lifetime accepted)
-    (cl-labels ((child-current-p ()
-                  (and (buffer-live-p child)
-                       (with-current-buffer child
-                         (and (eq claim hermes-buffer--owner)
-                              (hermes-buffer--owned-p 'hermes-chat-mode)
-                              (eql lifetime hermes-chat--lifecycle-generation)))))
-                (check-current ()
-                  (unless (and (child-current-p) (buffer-live-p parent)
-                               (with-current-buffer parent (funcall current-p)))
-                    (error "Branch view was replaced during adoption"))))
-      (unwind-protect
-          (progn
-            (with-current-buffer child
-              (hermes-chat-mode)
-              (hermes-buffer--claim 'hermes-chat-mode)
-              (setq claim hermes-buffer--owner
-                    lifetime hermes-chat--lifecycle-generation)
-              (setq hermes-instance instance hermes-chat--profile profile
-                    hermes-chat--resolved-start-mode mode)
-              (unless (and (with-current-buffer parent (funcall current-p))
-                           (eq client (hermes-chat--dashboard-start
-                                       (hermes-chat--transport-callback
-                                        child nil t (hermes-chat--next-transport-generation)))))
-                (error "Branch connection was replaced"))
-              (check-current)
-              (hermes-chat--render-history (hermes-transport--get result 'messages))
-              (check-current)
-              (hermes-chat--dashboard-record-session client result)
-              (check-current)
-              (setq hermes-chat--title (hermes-transport--get result 'title))
-              (hermes-chat--insert-local-status
-               (format "Branch %s of %s" hermes-chat--session-id
-                       (hermes-transport--get result 'parent)) 'done)
-              (check-current)
-              (hermes-chat--refresh-buffer-name))
-            (check-current)
-            (setq accepted t)
-            child)
-        (unless accepted
-          (when (child-current-p) (kill-buffer child)))))))
-
 (defun hermes-chat-branch (&optional name)
   "Branch the attached conversation, optionally titling the child NAME.
 Open the returned child with authoritative history; retain the parent and
@@ -3587,60 +3518,6 @@ first and the current chat last, annotated with each chat's title and state."
 ;; The package hub binds the optional unified palette into chat buffers.
 (declare-function hermes-command-palette "hermes-command-palette")
 
-(defun hermes-chat--usage-content (result)
-  "Return display text for a `session.usage' RESULT."
-  (let ((line (format "Usage: %s calls — input %s, output %s, total %s tokens"
-                      (or (hermes-transport--get result 'calls) 0)
-                      (or (hermes-transport--get result 'input) 0)
-                      (or (hermes-transport--get result 'output) 0)
-                      (or (hermes-transport--get result 'total) 0)))
-        (credits (delq nil (mapcar #'hermes-chat--scalar-string
-                                   (hermes-chat--listify
-                                    (hermes-transport--get
-                                     result 'credits_lines))))))
-    (string-join (cons line credits) "\n")))
-
-(defun hermes-chat--show-session-panel (fetch render)
-  "Call RPC wrapper FETCH for this session and insert RENDER of its result.
-FETCH takes CLIENT plus :session-id/:resolve/:reject; RENDER turns the
-result into the transient status text shown in the transcript."
-  (unless (hermes-chat--dashboard-session-attached-p)
-    (user-error "This Hermes chat has no live session"))
-  (let ((buffer (current-buffer))
-        (client (hermes-chat--dashboard-control-client))
-        (generation hermes-chat--lifecycle-generation)
-        (session-id hermes-chat--dashboard-active-session-id))
-    (funcall fetch client
-             :session-id session-id
-             :resolve (lambda (result)
-                        (hermes-chat--in-buffer buffer
-                          (when (hermes-chat--dashboard-context-current-p
-                                 client generation session-id)
-                            (hermes-chat--insert-local-status
-                             (funcall render result) 'done))))
-             :reject (lambda (message)
-                       (hermes-chat--in-buffer buffer
-                         (when (hermes-chat--dashboard-context-current-p
-                                client generation session-id)
-                           (hermes-chat--command-error message)))))))
-
-(defun hermes-chat-show-usage ()
-  "Show this session's token usage via `session.usage'."
-  (interactive nil hermes-chat-mode)
-  (hermes-chat--show-session-panel
-   #'hermes-dashboard-transport-session-usage
-   #'hermes-chat--usage-content))
-
-(defun hermes-chat-show-status ()
-  "Show the gateway's rendered `session.status' panel for this session."
-  (interactive nil hermes-chat-mode)
-  (hermes-chat--show-session-panel
-   #'hermes-dashboard-transport-session-status
-   (lambda (result)
-     (or (hermes-transport--scalar-string
-          (hermes-transport--get result 'output))
-         "No status available"))))
-
 (defun hermes-chat-quote-region ()
   "Append the active transcript region as a Markdown quote to the draft.
 Preserve existing input and move below the quote for editing.  This only
@@ -4126,8 +4003,7 @@ into `hermes-chat-mode', so each activation owns exactly one hint."
        :inapt-if #'hermes-chat--active-turn-p)
   "e" ((lambda () (hermes-chat--reasoning-setting-value "Reasoning"))
        hermes-chat-set-reasoning
-       :inapt-if #'hermes-chat--active-turn-p)
-  "K" ("Connect provider" hermes-chat-connect-provider))
+       :inapt-if #'hermes-chat--active-turn-p))
 
 (put 'hermes-chat-model-map-popup 'command-modes '(hermes-chat-mode))
 
@@ -4173,9 +4049,7 @@ into `hermes-chat-mode', so each activation owns exactly one hint."
   :exit-key "q"
   :group "Inspect"
   "h" ("Session details" hermes-chat-session-details)
-  "u" ("Token usage" hermes-chat-show-usage)
   "b" ("Context budget" hermes-chat-context)
-  "t" ("Session status" hermes-chat-show-status)
   :row
   :group "Connection"
   "x" ("Reconnect socket" hermes-dashboard-reconnect)

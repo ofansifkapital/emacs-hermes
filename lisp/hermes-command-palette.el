@@ -41,9 +41,7 @@
     ("MCP servers" . hermes-list-mcp)
     ("Configuration" . hermes-config)
     ("Gateway status" . hermes-system-status)
-    ("Gateway logs" . hermes-system-logs)
-    ("Connect provider (API key)" . hermes-onboarding-connect-provider)
-    ("Provider accounts" . hermes-onboarding-oauth-connect))
+    ("Gateway logs" . hermes-system-logs))
   "Primary Hermes commands exposed by `hermes-command-palette'.")
 
 (defun hermes-command-palette--dispatch (command)

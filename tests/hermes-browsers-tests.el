@@ -311,7 +311,7 @@ Several instances name the owner in the mode line, not the header (#148)."
                      hermes-foreign hermes-kanban hermes-messaging
                      hermes-onboarding hermes-plugins hermes-profiles
                      hermes-projects hermes-rollback hermes-sessions
-                     hermes-skills hermes-subagents hermes-tool-setup))
+                     hermes-skills hermes-subagents))
     (require feature))
   (let ((a '("A" . "https://a.example.test")))
     (dolist (instances (list (list a) (list a '("B" . "https://b.example.test"))))
@@ -322,9 +322,9 @@ Several instances name the owner in the mode line, not the header (#148)."
                       hermes-messaging-mode hermes-pairing-mode
                       hermes-plugins-mode hermes-profiles-mode
                       hermes-project-sessions-mode hermes-projects-mode
-                      hermes-provider-accounts-mode hermes-rollback-mode
+                      hermes-rollback-mode
                       hermes-sessions-mode hermes-skills-hub-mode
-                      hermes-subagents-mode hermes-tool-setup-mode
+                      hermes-subagents-mode
                       hermes-webhooks-mode))
         (ert-info ((format "%s with %d instances" mode (length instances)))
           (let ((hermes-instances instances))
@@ -406,8 +406,6 @@ Several instances name the owner in the mode line, not the header (#148)."
                   (hermes-inventory-mode hermes-inventory-disable)
                   (hermes-mcp-mode hermes-mcp-test)
                   (hermes-messaging-mode hermes-messaging-toggle)
-                  (hermes-provider-accounts-mode
-                   hermes-onboarding-provider-account-act)
                   (hermes-kanban-boards-mode hermes-kanban-archive-board)
                   (hermes-kanban-mode hermes-kanban-delete)
                   (hermes-kanban-diagnostics-mode hermes-kanban-show)))
@@ -467,7 +465,7 @@ Several instances name the owner in the mode line, not the header (#148)."
 (ert-deftest hermes-browser-retarget-clears-registered-snapshots ()
   "Only a changed instance clears each mode's cached result data."
   (dolist (mode '(hermes-sessions-mode hermes-mcp-mode hermes-messaging-mode
-                 hermes-provider-accounts-mode hermes-cron-mode
+                 hermes-cron-mode
                  hermes-kanban-mode hermes-memory-status-mode))
     (with-temp-buffer
       (funcall mode)
@@ -2363,7 +2361,7 @@ Several instances name the owner in the mode line, not the header (#148)."
   (save-window-excursion
     (dolist (mode '(hermes-sessions-mode hermes-session-detail-mode hermes-cron-mode
                     hermes-profiles-mode hermes-rollback-mode hermes-subagents-mode
-                    hermes-provider-accounts-mode hermes-work-mode hermes-work-log-mode))
+                    hermes-work-mode hermes-work-log-mode))
       (let ((buffer (generate-new-buffer " *native browser help*")))
         (unwind-protect
             (progn

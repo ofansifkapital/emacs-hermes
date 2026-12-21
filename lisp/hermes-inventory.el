@@ -23,7 +23,7 @@
 ;;; Commentary:
 
 ;; `tabulated-list' browsers over dashboard inventory methods and safe
-;; dashboard actions.  Toolsets and skills can be enabled or disabled from the
+;; dashboard actions.  Skills can be enabled or disabled from the
 ;; list; memory status is shown in a separate buffer that displays only provider
 ;; names and built-in store sizes, never memory contents.
 
@@ -221,8 +221,7 @@ a `skills' field too so older/newer dashboard shapes render the same way."
   "e" #'hermes-inventory-enable
   "d" #'hermes-inventory-disable
   "t" #'hermes-inventory-toggle
-  "R" #'hermes-inventory-reload-skills
-  "c" #'hermes-inventory-configure-toolset)
+  "R" #'hermes-inventory-reload-skills)
 
 (keymap-popup-annotate hermes-inventory-mode-map
   :popup-key "?" :exit-key "C-g"
@@ -231,7 +230,7 @@ a `skills' field too so older/newer dashboard shapes render the same way."
           (lambda () (or hermes-inventory--mutation-in-flight
                          (not (tabulated-list-get-id))
                          (not (memq (hermes-inventory--spec-kind hermes-inventory--spec)
-                                    '(toolsets skills))))))
+                                    '(skills))))))
   hermes-inventory-enable "Enable"
   hermes-inventory-disable "Disable"
   hermes-inventory-toggle "Toggle"
@@ -240,10 +239,6 @@ a `skills' field too so older/newer dashboard shapes render the same way."
                                 (lambda () (not (eq (hermes-inventory--spec-kind hermes-inventory--spec)
                                                    'skills))))
   hermes-skills-hub "Skill Hub (passive)"
-  hermes-inventory-configure-toolset ("Configure toolset" :inapt-if
-                                    (lambda () (or (not (tabulated-list-get-id))
-                                                   (not (eq (hermes-inventory--spec-kind hermes-inventory--spec)
-                                                            'toolsets)))))
   hermes-inventory-reload-skills ("Reload skills" :inapt-if
                                 (lambda () hermes-inventory--mutation-in-flight))
   :row
@@ -257,10 +252,9 @@ a `skills' field too so older/newer dashboard shapes render the same way."
 (define-derived-mode hermes-inventory-mode tabulated-list-mode "Hermes Inventory"
   "Major mode for Hermes inventory listings.
 \<hermes-inventory-mode-map>
-Toolsets and skills support `\[hermes-inventory-enable]' and
-`\[hermes-inventory-disable]'.  Use `\[hermes-inventory-configure-toolset]'
-for provider setup.  Skill reload is available with
-`\[hermes-inventory-reload-skills]'."
+Skills support `\[hermes-inventory-enable]' and
+`\[hermes-inventory-disable]'.  Skill reload is available with
+`\[hermes-inventory-reload-skills]'.  Toolsets are listed read-only."
   :interactive nil
   (setq-local revert-buffer-function #'hermes-inventory--revert)
   (hermes-browser--setup-status))
@@ -385,8 +379,6 @@ client for the listing."
   (or (tabulated-list-get-id)
       (user-error "No Hermes inventory row on this line")))
 
-(declare-function hermes-tool-setup "hermes-tool-setup" (name &optional profile))
-
 (defun hermes-inventory-skill-content ()
   "Read the selected installed skill on this inventory's backend."
   (interactive nil hermes-inventory-mode)
@@ -395,21 +387,12 @@ client for the listing."
     (user-error "Select an owned installed-skills inventory first"))
   (hermes-skill-content (hermes-inventory--row-name)))
 
-(defun hermes-inventory-configure-toolset ()
-  "Configure the toolset at point on this inventory's instance."
-  (interactive nil hermes-inventory-mode)
-  (unless (eq (hermes-inventory--spec-kind hermes-inventory--spec) 'toolsets)
-    (user-error "Setup is available only for toolsets"))
-  (require 'hermes-tool-setup)
-  (hermes-tool-setup (hermes-inventory--row-name)))
-
 (defun hermes-inventory--row-enabled-p ()
   "Return whether the current row appears enabled, or nil when unknown/off."
   (let* ((entry (tabulated-list-get-entry))
          (kind (and hermes-inventory--spec
                     (hermes-inventory--spec-kind hermes-inventory--spec)))
          (index (pcase kind
-                  ('toolsets 1)
                   ('skills 2)
                   (_ nil))))
     (and entry index (equal (aref entry index) "on"))))
@@ -419,14 +402,6 @@ client for the listing."
   (or (and hermes-inventory--spec
            (hermes-inventory--spec-kind hermes-inventory--spec))
       (user-error "This buffer is not backed by a Hermes inventory action")))
-
-(defun hermes-inventory--toolset-done-message (name enabled result)
-  "Return completion message for toolset NAME set to ENABLED with RESULT."
-  (let ((reset (hermes-transport--get result 'reset)))
-    (concat (format "%s toolset %s" (if enabled "Enabled" "Disabled") name)
-            (if reset
-                "; current dashboard session was reset"
-              "; new sessions use this setting after reset/restart"))))
 
 (defun hermes-inventory--require-mutation-idle ()
   "Signal while the current inventory mutation remains unsettled."
@@ -464,22 +439,6 @@ client for the listing."
            (setq hermes-inventory--mutation-in-flight nil))
          (message "Hermes: %s" reason))))))
 
-(defun hermes-inventory--set-toolset-enabled (name enabled)
-  "Set toolset NAME to ENABLED through dashboard RPC.
-Toolset changes are global configuration: they are not scoped to a single
-chat session, so no `:session-id' is sent.  New sessions pick up the toggle
-after a reset/restart."
-  (let ((origin (current-buffer)))
-    (hermes-inventory--run-mutation
-     (lambda (client)
-       (hermes-dashboard-transport-call-fn
-        #'hermes-dashboard-transport-tools-configure
-        client (list name) (if enabled "enable" "disable")))
-     (lambda (result)
-       (message "Hermes: %s"
-                (hermes-inventory--toolset-done-message name enabled result))
-       (hermes-inventory--refresh-origin origin)))))
-
 (defun hermes-inventory--set-skill-enabled (name enabled)
   "Set skill NAME to ENABLED through the dashboard REST API."
   (let ((origin (current-buffer)))
@@ -496,25 +455,24 @@ after a reset/restart."
        (hermes-inventory--refresh-origin origin)))))
 
 (defun hermes-inventory--set-enabled (enabled)
-  "Set the toolset or skill at point to ENABLED."
+  "Set the skill at point to ENABLED."
   (let ((name (hermes-inventory--row-name)))
     (pcase (hermes-inventory--action-kind)
-      ('toolsets (hermes-inventory--set-toolset-enabled name enabled))
       ('skills (hermes-inventory--set-skill-enabled name enabled))
-      (_ (user-error "Enable/disable is available only for toolsets and skills")))))
+      (_ (user-error "Enable/disable is available only for skills")))))
 
 (defun hermes-inventory-enable ()
-  "Enable the toolset or skill at point."
+  "Enable the skill at point."
   (interactive nil hermes-inventory-mode)
   (hermes-inventory--set-enabled t))
 
 (defun hermes-inventory-disable ()
-  "Disable the toolset or skill at point."
+  "Disable the skill at point."
   (interactive nil hermes-inventory-mode)
   (hermes-inventory--set-enabled nil))
 
 (defun hermes-inventory-toggle ()
-  "Toggle the toolset or skill at point."
+  "Toggle the skill at point."
   (interactive nil hermes-inventory-mode)
   (hermes-inventory--set-enabled (not (hermes-inventory--row-enabled-p))))
 

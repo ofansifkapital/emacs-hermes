@@ -796,7 +796,7 @@ Fill EXCHANGES settled exchanges first, then stream into a fresh reply."
 (ert-deftest hermes-chat-old-lifetime-bare-callbacks-ignore-reentered-buffer ()
   "Bare callbacks from lifetime A cannot mutate same-buffer lifetime B."
   (let ((client (hermes-test--dashboard-client))
-        catalog-resolve stop-resolve background-resolve model-rejects model-resolves provider-candidate)
+        catalog-resolve stop-resolve background-resolve model-rejects model-resolves)
     (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) t))
               ((symbol-function 'hermes-dashboard-transport-commands-catalog)
                (lambda (_client &rest args) (setq catalog-resolve (plist-get args :resolve))))
@@ -807,10 +807,7 @@ Fill EXCHANGES settled exchanges first, then stream into a fresh reply."
               ((symbol-function 'hermes-dashboard-transport-model-options-cached)
                (lambda (_client &rest args)
                  (push (plist-get args :resolve) model-resolves) (push (plist-get args :reject) model-rejects)))
-              ((symbol-function 'hermes-onboarding--choose-provider)
-               (lambda (_result) (fundamental-mode) (hermes-chat-mode) '((slug . "old"))))
-              ((symbol-function 'hermes-chat--connect-provider-candidate)
-               (lambda (&rest _) (setq provider-candidate t))))
+              )
       (hermes-test-with-chat-buffer
        (setq hermes-chat--dashboard-client client
              hermes-chat--dashboard-active-session-id "old-session" hermes-chat--dashboard-session-ready-p t
@@ -820,12 +817,10 @@ Fill EXCHANGES settled exchanges first, then stream into a fresh reply."
        (hermes-chat-stop-processes)
        (hermes-chat--background-submit "old task" (current-buffer))
        (hermes-chat-switch-model)
-       (hermes-chat-connect-provider)
        (should (cl-every #'functionp
                          (append (list catalog-resolve stop-resolve background-resolve)
                                  model-rejects model-resolves)))
        (funcall (car model-resolves) nil)
-       (should-not provider-candidate)
        (fundamental-mode)
        (hermes-chat-mode)
        (setq hermes-chat--commands-cache '(("new" . "current"))

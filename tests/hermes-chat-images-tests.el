@@ -633,17 +633,6 @@
                      '((session_id . "owned-session") (content_base64 . "AAEC")
                        (filename . "abc.png") (profile . "alpha")))))))
 
-(ert-deftest hermes-images-rpc-pins-returned-backend-path ()
-  (let (wire)
-    (cl-letf (((symbol-function 'hermes-dashboard-transport-request)
-               (lambda (_client method params &rest _)
-                 (setq wire (cons method params)))))
-      (hermes-dashboard-transport-image-attach nil "/backend/image.png"
-                                               :session-id "owned-session")
-      (should (equal (car wire) "image.attach"))
-      (should (equal (alist-get 'path (cdr wire)) "/backend/image.png"))
-      (should (equal (alist-get 'session_id (cdr wire)) "owned-session")))))
-
 (ert-deftest hermes-images-manual-recovery-copies-to-new-chat ()
   (hermes-images-test-with-send
    (should-not (eval (cadr mode-line-process) t))

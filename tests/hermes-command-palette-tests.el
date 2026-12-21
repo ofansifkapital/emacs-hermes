@@ -35,7 +35,7 @@
     (should (commandp (cdr entry)))))
 
 (ert-deftest hermes-command-palette-primary-entry-journeys ()
-  "Chat discovery reaches the existing hub and provider command boundaries."
+  "Chat discovery reaches the existing hub command boundary."
   (save-window-excursion
     (hermes-test-with-chat-buffer
      (buffer-enable-undo)
@@ -46,7 +46,7 @@
            (hermes-dashboard-buffer-name " *palette dashboard test*")
            (keymap-popup--buffer-name " *palette popup test*")
            (keymap-popup-backend #'keymap-popup-backend-side-window)
-           calls accounts)
+           calls)
        (unwind-protect
            (cl-letf (((symbol-function 'hermes-dashboard--check-auth) #'ignore)
                      ((symbol-function 'hermes-dashboard--warm-profile-cache) #'ignore)
@@ -60,29 +60,21 @@
                       (lambda (method path &rest _)
                         (push (list method path) calls)
                         (hermes--promise-make))))
-             (dolist (choice '("Dashboard" "Provider accounts" "Connect provider (API key)"))
+             (dolist (choice '("Dashboard"))
                (switch-to-buffer owner)
                (let ((completing-read-function
                       (lambda (_prompt collection &rest _)
                         (should (assoc choice collection))
                         choice)))
                  (call-interactively (key-binding (kbd "C-c C-p"))))
-               (pcase choice
-                 ("Dashboard"
-                  (should (derived-mode-p 'hermes-dashboard-mode))
-                  (keymap-popup-dismiss))
-                 ("Provider accounts"
-                  (setq accounts (window-buffer (selected-window)))
-                  (with-current-buffer accounts
-                    (should (derived-mode-p 'hermes-provider-accounts-mode)))
-                  (should (member '("GET" "/api/providers/oauth") calls)))
-                 (_ (should (memq #'hermes-dashboard-transport-model-options-cached calls)))))
+               (should (derived-mode-p 'hermes-dashboard-mode))
+               (keymap-popup-dismiss))
              (with-current-buffer owner
                (should (equal (hermes-chat-input-string) "  draft stays literal\n"))
                (should (= (point) point))
                (should (equal buffer-undo-list undo))))
          (keymap-popup-dismiss)
-         (dolist (buffer (list accounts (get-buffer hermes-dashboard-buffer-name)))
+         (dolist (buffer (list (get-buffer hermes-dashboard-buffer-name)))
            (when (buffer-live-p buffer) (kill-buffer buffer))))))))
 
 (ert-deftest hermes-command-palette-cancel-preserves-composer ()

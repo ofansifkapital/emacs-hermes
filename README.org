@@ -21,7 +21,7 @@ An Emacs front-end for Hermes Agent, driven over the dashboard/TUI gateway.
 + Markdown-rendered replies; diffs open as =[View Diff]= in =diff-mode=
 + *Kanban*, sessions, profiles, MCP, cron, inventory, and rollback browsers
 + Configurable desktop notifications with click-to-open actions
-+ Provider onboarding (API keys and provider accounts) from Emacs
++ API-key provider onboarding card on the dashboard when the gateway has no usable provider
 + /Optional/ local eval endpoint (=hermes-exec=) for the Hermes Emacs MCP bridge
 
 * Installation
@@ -233,7 +233,7 @@ decline.  Use =g= to refresh explicitly; a refresh never replays the update.
 ** Named custom endpoints
 
 =M-x hermes-endpoints= lists named endpoints on the owning dashboard.  It
-retains the profile of a chat or onboarding view; other origins use the
+retains the profile of the chat it was opened from; other origins use the
 dashboard's launch profile.  Use =c= for a new draft or =RET= to edit a saved
 row, then =e= to edit
 individual fields and =k= to choose Preserve, Replace or Clear for the API key.
@@ -392,33 +392,6 @@ Expiry revokes response authority immediately; an unrelated nested reader or
 recursive edit can finish before the expired vault reader is dismissed.
 This is not memory zeroization or a sandbox against trusted Emacs Lisp.
 Card/address collection is unsupported.
-
-** Headless prompts
-
-=(hermes-request REQUEST RESOLVE REJECT)= returns a cancellation thunk.
-Require =hermes-request= for use without the UI.  For example:
-
-#+begin_src emacs-lisp
-  (hermes-request '(:prompt "Explain spaced repetition." :profile "study-eval")
-                  (lambda (text) (message "%s" text))
-                  (lambda (reason) (message "Request failed: %s" reason)))
-#+end_src
-
-The profile must exist in the selected backend catalogue with a configured
-model and provider.  Each request captures those exact choices from a fresh
-catalogue read, overriding backend launch defaults without changing profile
-configuration.  Missing or malformed choices fail before session creation;
-credentials and any configured fallback policy remain backend-owned.
-Each call creates a fresh hidden session; no current chat history is used.
-Only a successfully completed final response reaches =RESOLVE=; cancellation,
-timeout, disconnect, or required interaction reaches =REJECT=.
-=hermes-request-timeout= bounds the request.  Closing the session is best effort
-and does not delete backend history.  A fresh session and profile/model
-selection isolate conversation context, not tools or filesystem access.  This
-client does not verify the agent's effective tool set; an empty configured
-tool selection is not a no-tools guarantee on the supported gateway.  For
-evaluation that must not affect the host, use an independently isolated
-backend.  Profile configuration alone is not a sandbox.
 
 ** Local text/source attachments
 
