@@ -1075,44 +1075,28 @@ only its id, so an unlisted session can still be resumed."
 
 (defun hermes-sessions--set-title-promise (client session-id title profile)
   "Return a promise setting SESSION-ID's TITLE on CLIENT.
-PROFILE targets another profile through REST.  When the backend cannot serve
-`session.title' -- an older gateway that cannot find the default profile's
-live session, or the Hermes 1.0 gateway, which does not serve the method --
-update its durable record through REST without attaching it."
-  (let ((guard hermes-dashboard-transport--api-dispatch-guard))
-    (if profile
-        (hermes-sessions--rest
-         client "PATCH" (concat "/api/sessions/" (url-hexify-string session-id))
-         `((title . ,title) (profile . ,profile)))
-      (hermes--promise-catch
-       (hermes-dashboard-transport-call-fn
-        #'hermes-dashboard-transport-session-title
-        client :session-id session-id :title title)
-       (lambda (message)
-         (if (or (hermes-sessions--session-not-found-message-p message)
-                 (hermes-sessions--method-unsupported-message-p message))
-             (let ((hermes-dashboard-transport--api-dispatch-guard guard))
-               (hermes-sessions--rest
-                client "PATCH"
-                (concat "/api/sessions/" (url-hexify-string session-id))
-                `((title . ,title))))
-           (hermes--promise-rejected message)))))))
+The session of CLIENT's own profile is renamed by a fenced `session.mutate'
+`rename'.  PROFILE names another profile's session: the gateway's mutation
+door is scoped to the connection's own profile, so that stored record is
+updated through REST (PATCH /api/sessions/ID) without attaching it."
+  (if profile
+      (hermes-sessions--rest
+       client "PATCH" (concat "/api/sessions/" (url-hexify-string session-id))
+       `((title . ,title) (profile . ,profile)))
+    (let ((promise (hermes--promise-make)))
+      (hermes-chat--mutate-session
+       client session-id "rename" `((title . ,title))
+       (lambda (result) (hermes--promise-resolve promise result))
+       (lambda (message) (hermes--promise-reject promise message)))
+      promise)))
 
 (defun hermes-sessions--title-promise (client session-id)
   "Return a promise of SESSION-ID's stored title record on CLIENT.
-`session.title' without a title answers it on dashboards that serve that
-method; the Hermes 1.0 gateway does not, and `session.info' carries the
-stored `title' instead.  Both results expose it as `title'."
-  (hermes--promise-catch
-   (hermes-dashboard-transport-call-fn
-    #'hermes-dashboard-transport-session-title-fetch
-    client :session-id session-id)
-   (lambda (message)
-     (if (hermes-sessions--method-unsupported-message-p message)
-         (hermes-dashboard-transport-call-fn
-          #'hermes-dashboard-transport-session-info
-          client :session-id session-id)
-       (hermes--promise-rejected message)))))
+`session.info' carries the stored `title'; the retired `session.title' read
+is not sent, as no Hermes 1.0 gateway serves it."
+  (hermes-dashboard-transport-call-fn
+   #'hermes-dashboard-transport-session-info
+   client :session-id session-id))
 
 (defun hermes-sessions--push-chat-title (client session-id title resolve reject)
   "Set SESSION-ID's TITLE on CLIENT; RESOLVE and REJECT receive the outcome.

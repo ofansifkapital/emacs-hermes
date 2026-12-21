@@ -420,7 +420,7 @@
 
 (defun hermes-gnosis-test-work-frames (frames)
   "Return FRAMES excluding independent native session title refreshes."
-  (seq-remove (lambda (frame) (equal (alist-get 'method frame) "session.title")) frames))
+  (seq-remove (lambda (frame) (equal (alist-get 'method frame) "session.info")) frames))
 
 (defun hermes-gnosis-test-request (&optional phase)
   "Return an allocated contextual request for PHASE."

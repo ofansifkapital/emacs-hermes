@@ -353,87 +353,74 @@
                       ((title . "Renamed") (profile . "work")) nil)
                     requests))))
 
-(ert-deftest hermes-sessions-set-title-falls-back-to-rest-on-unknown-method ()
-  "A -32601 refusal of `session.title' renames through REST instead."
-  (let ((requests nil) (outcome 'none))
-    (cl-letf (((symbol-function 'hermes-dashboard-transport-session-title)
-               (lambda (_client &rest args)
-                 (funcall (plist-get args :reject)
-                          (propertize "unknown method: session.title -- not available"
-                                      'hermes-rpc-code -32601
-                                      'hermes-rpc-method "session.title"))))
-              ((symbol-function 'hermes-dashboard-transport-api-request-async)
-               (lambda (method path &rest args)
-                 (push (list method path (plist-get args :body)) requests)
-                 (if (string-suffix-p "/mutation-snapshot" path)
-                     (hermes--promise-resolved
-                      '((exists . t) (session_id . "s1")
-                        (runtime_revision . 3) (runtime_generation . 4)))
-                   (hermes--promise-resolved '((title . "Renamed")))))))
+(ert-deftest hermes-sessions-set-title-sends-one-fenced-rename-mutation ()
+  "A rename of the chat's own session is one `session.mutate' `rename' frame."
+  (let (wire (outcome 'none))
+    (cl-letf (((symbol-function 'hermes-dashboard-transport-api-request-async)
+               (lambda (&rest _)
+                 (hermes--promise-resolved
+                  '((exists . t) (runtime_revision . 3) (runtime_generation . 4)))))
+              ((symbol-function 'hermes-dashboard-transport-request)
+               (lambda (_client method params resolve _reject)
+                 (push (cons method params) wire)
+                 (funcall resolve '((ok . t))))))
       (hermes--promise-then (hermes-sessions--set-title-promise 'client "s1" "Renamed" nil)
                             (lambda (result) (setq outcome result)))
-      (should (equal (cdr (assq 'title outcome)) "Renamed"))
-      (should (equal (mapcar (lambda (request) (list (car request) (cadr request)))
-                             requests)
-                     '(("PATCH" "/api/sessions/s1")
-                       ("GET" "/api/sessions/s1/mutation-snapshot"))))
-      (let ((body (cl-third (car requests))))
-        (should (equal (cdr (assq 'title body)) "Renamed"))
-        (should (= (cdr (assq 'expected_revision body)) 3))
-        (should (= (cdr (assq 'expected_generation body)) 4))
-        (should (stringp (cdr (assq 'request_id body))))))))
+      (should (equal outcome '((ok . t))))
+      (should (= (length wire) 1))
+      (should (equal (caar wire) "session.mutate"))
+      (let ((params (cdar wire)))
+        (should (equal (alist-get 'session_id params) "s1"))
+        (should (equal (alist-get 'operation params) "rename"))
+        (should (equal (alist-get 'payload params) '((title . "Renamed"))))
+        (should (= (alist-get 'expected_revision params) 3))
+        (should (= (alist-get 'expected_generation params) 4))))))
 
-(ert-deftest hermes-sessions-set-title-keeps-other-refusals ()
-  "Any other refusal of `session.title' rejects the promise without REST."
-  (let ((requests nil) (failure 'none))
-    (cl-letf (((symbol-function 'hermes-dashboard-transport-session-title)
-               (lambda (_client &rest args)
-                 (funcall (plist-get args :reject)
-                          (propertize "session busy" 'hermes-rpc-code 4009
-                                      'hermes-rpc-method "session.title"))))
-              ((symbol-function 'hermes-dashboard-transport-api-request-async)
-               (lambda (&rest _)
-                 (push 'rest requests)
-                 (hermes--promise-resolved '((ok . t))))))
+(ert-deftest hermes-sessions-set-title-other-profile-still-patches-rest ()
+  "Another profile's session is renamed by PATCH, with no RPC frame."
+  (let (rest)
+    (cl-letf (((symbol-function 'hermes-sessions--rest)
+               (lambda (_client method path &optional body query)
+                 (setq rest (list method path body query))
+                 (hermes--promise-resolved '((ok . t)))))
+              ((symbol-function 'hermes-dashboard-transport-request)
+               (lambda (&rest _) (ert-fail "No RPC for another profile"))))
+      (hermes-sessions--set-title-promise 'client "s1" "Renamed" "work")
+      (should (equal rest '("PATCH" "/api/sessions/s1"
+                            ((title . "Renamed") (profile . "work")) nil))))))
+
+(ert-deftest hermes-sessions-set-title-keeps-the-backend-refusal ()
+  "A refused rename rejects with the backend's message and sends no REST."
+  (let (failure rest)
+    (cl-letf (((symbol-function 'hermes-dashboard-transport-api-request-async)
+               (lambda (method path &rest _)
+                 (if (string-suffix-p "/mutation-snapshot" path)
+                     (hermes--promise-resolved
+                      '((exists . t) (runtime_revision . 3) (runtime_generation . 4)))
+                   (push method rest)
+                   (hermes--promise-resolved '((ok . t))))))
+              ((symbol-function 'hermes-dashboard-transport-request)
+               (lambda (_client _method _params _resolve reject)
+                 (funcall reject (propertize "session busy" 'hermes-rpc-code 4009)))))
       (hermes--promise-catch (hermes-sessions--set-title-promise 'client "s1" "Renamed" nil)
                              (lambda (message) (setq failure message)))
       (should (eql (get-text-property 0 'hermes-rpc-code failure) 4009))
-      (should-not requests))))
+      (should-not rest))))
 
-(ert-deftest hermes-sessions-title-reads-session-info-on-unknown-method ()
-  "A -32601 refusal of the `session.title' read falls back to `session.info'."
-  (let ((info-args nil) (outcome 'none))
-    (cl-letf (((symbol-function 'hermes-dashboard-transport-session-title-fetch)
-               (lambda (_client &rest args)
-                 (funcall (plist-get args :reject)
-                          (propertize "unknown method: session.title -- not available"
-                                      'hermes-rpc-code -32601
-                                      'hermes-rpc-method "session.title"))))
-              ((symbol-function 'hermes-dashboard-transport-session-info)
-               (lambda (_client &rest args)
-                 (setq info-args args)
-                 (funcall (plist-get args :resolve)
-                          '((title . "Server Title") (source . "cli"))))))
+(ert-deftest hermes-sessions-title-read-asks-session-info-only ()
+  "The title read sends `session.info' and never a `session.title' frame."
+  (let (methods (outcome 'none))
+    (cl-letf (((symbol-function 'hermes-dashboard-transport-request)
+               (lambda (_client method _params resolve _reject)
+                 (push method methods)
+                 (funcall resolve '((title . "Server Title") (source . "cli"))))))
       (hermes--promise-then (hermes-sessions--title-promise 'client "s1")
                             (lambda (result) (setq outcome result)))
-      (should (equal (plist-get info-args :session-id) "s1"))
+      (should (equal methods '("session.info")))
       (should (equal (cdr (assq 'title outcome)) "Server Title")))))
 
-(ert-deftest hermes-sessions-title-keeps-the-session-title-answer ()
-  "When `session.title' answers the read, no `session.info' is sent."
-  (let ((info-calls 0) (outcome 'none))
-    (cl-letf (((symbol-function 'hermes-dashboard-transport-session-title-fetch)
-               (lambda (_client &rest args)
-                 (funcall (plist-get args :resolve) '((title . "Direct Title")))))
-              ((symbol-function 'hermes-dashboard-transport-session-info)
-               (lambda (&rest _) (setq info-calls (1+ info-calls)))))
-      (hermes--promise-then (hermes-sessions--title-promise 'client "s1")
-                            (lambda (result) (setq outcome result)))
-      (should (equal (cdr (assq 'title outcome)) "Direct Title"))
-      (should (= info-calls 0)))))
-
 (ert-deftest hermes-sessions-registers-its-title-functions-for-the-chat ()
-  "The chat facade reaches the REST and session.info fallbacks through the registry."
+  "The chat facade reaches the mutate and session.info roads through the registry."
   (should (eq hermes-chat--set-session-title-function
               #'hermes-sessions--push-chat-title))
   (should (eq hermes-chat--fetch-session-title-function
@@ -814,8 +801,8 @@
         (dolist (name '("*Hermes Sessions*" "*Hermes Session: stored*"))
           (when (get-buffer name) (kill-buffer name)))))))
 
-(ert-deftest hermes-sessions-rename-fallback-keeps-chat-transport-owner ()
-  "Rename fallback patches REST without rebinding its live chat session."
+(ert-deftest hermes-sessions-rename-keeps-chat-transport-owner ()
+  "Rename mutates through the chat's client without rebinding its session."
   (let ((chat-owner 'shared-chat-client)
         started stopped resumed request)
     (cl-letf (((symbol-function 'hermes-browser--existing-client)
@@ -825,16 +812,13 @@
               ((symbol-function 'hermes-dashboard-transport-stop)
                (lambda (&rest _) (setq stopped t)))
               ((symbol-function 'read-string) (lambda (&rest _) "Renamed"))
-              ((symbol-function 'hermes-dashboard-transport-session-title)
-               (lambda (_client &rest args)
-                 (funcall (plist-get args :reject) "session not found")))
               ((symbol-function 'hermes-dashboard-transport-session-resume)
                (lambda (&rest _) (setq resumed t)))
-              ((symbol-function 'hermes-sessions--rest)
-               (lambda (client method path &optional body query)
+              ((symbol-function 'hermes-chat--mutate-session)
+               (lambda (client session-id operation payload resolve _reject)
                  (should (eq client chat-owner))
-                 (setq request (list method path body query))
-                 (hermes--promise-resolved '((title . "Renamed"))))))
+                 (setq request (list session-id operation payload))
+                 (funcall resolve '((ok . t))))))
       (unwind-protect
           (progn
             (hermes-sessions-test--render
@@ -845,8 +829,7 @@
               (beginning-of-line)
               (hermes-sessions-rename))
             (should (equal request
-                           '("PATCH" "/api/sessions/stored"
-                             ((title . "Renamed")) nil)))
+                           '("stored" "rename" ((title . "Renamed")))))
             (should (eq chat-owner 'shared-chat-client))
             (should-not resumed)
             (should-not started)
@@ -942,7 +925,7 @@
       (kill-buffer "*Hermes Sessions*"))))
 
 (ert-deftest hermes-sessions-rename-prompts-and-dispatches-title ()
-  "Renaming a selected row prompts and dispatches `session.title'."
+  "Renaming a selected row prompts and dispatches a `rename' mutation."
   (let (sent stopped)
     (cl-letf (((symbol-function 'hermes-browser--existing-client) (lambda () nil))
               ((symbol-function 'hermes-dashboard-transport-acquire)
@@ -951,11 +934,10 @@
                (lambda (client &rest _) (setq stopped client)))
               ((symbol-function 'read-string)
                (lambda (&rest _) "Renamed"))
-              ((symbol-function 'hermes-dashboard-transport-session-title)
-               (lambda (client &rest args)
-                 (setq sent (cons client args))
-                 (funcall (plist-get args :resolve)
-                          '((pending . :json-false) (title . "Renamed"))))))
+              ((symbol-function 'hermes-chat--mutate-session)
+               (lambda (client session-id operation payload resolve _reject)
+                 (setq sent (list client session-id operation payload))
+                 (funcall resolve '((ok . t))))))
       (unwind-protect
           (progn
             (hermes-sessions-test--render
@@ -965,9 +947,7 @@
               (search-forward "s1")
               (beginning-of-line)
               (hermes-sessions-rename))
-            (should (eq (car sent) 'fake-client))
-            (should (equal (plist-get (cdr sent) :session-id) "s1"))
-            (should (equal (plist-get (cdr sent) :title) "Renamed"))
+            (should (equal sent '(fake-client "s1" "rename" ((title . "Renamed")))))
             (should (eq stopped 'fake-client)))
         (when (get-buffer "*Hermes Sessions*")
           (kill-buffer "*Hermes Sessions*"))))))
@@ -980,10 +960,9 @@
             ((symbol-function 'hermes-dashboard-transport-release) #'ignore)
             ((symbol-function 'read-string)
              (lambda (&rest _) "Renamed"))
-            ((symbol-function 'hermes-dashboard-transport-session-title)
-             (lambda (_client &rest args)
-               (funcall (plist-get args :resolve)
-                        '((pending . :json-false) (title . "Renamed"))))))
+            ((symbol-function 'hermes-chat--mutate-session)
+             (lambda (_client _session-id _operation _payload resolve _reject)
+               (funcall resolve '((ok . t))))))
     (unwind-protect
         (progn
           (hermes-sessions-test--render
@@ -1011,7 +990,7 @@
   "Empty rename input is rejected locally before an RPC is sent."
   (let (sent)
     (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "  "))
-              ((symbol-function 'hermes-dashboard-transport-session-title)
+              ((symbol-function 'hermes-chat--mutate-session)
                (lambda (&rest _) (setq sent t))))
       (unwind-protect
           (progn
@@ -1034,9 +1013,9 @@
                (lambda (&rest _) 'fake-client))
               ((symbol-function 'hermes-dashboard-transport-release) #'ignore)
               ((symbol-function 'read-string) (lambda (&rest _) "Renamed"))
-              ((symbol-function 'hermes-dashboard-transport-session-title)
-               (lambda (_client &rest args)
-                 (funcall (plist-get args :reject) "rename failed")))
+              ((symbol-function 'hermes-chat--mutate-session)
+               (lambda (_client _session-id _operation _payload _resolve reject)
+                 (funcall reject "rename failed")))
               ((symbol-function 'message)
                (lambda (fmt &rest args)
                  (setq shown (apply #'format fmt args)))))
@@ -1508,9 +1487,9 @@ request in order.  BODY reads the request queries, newest first, from
                 ((symbol-function 'hermes-dashboard-transport-session-history)
                  (lambda (_client _id &rest args)
                    (setq resolve (plist-get args :resolve))))
-                ((symbol-function 'hermes-dashboard-transport-session-title)
-                 (lambda (_client &rest args)
-                   (setq resolve (plist-get args :resolve))))
+                ((symbol-function 'hermes-chat--mutate-session)
+                 (lambda (_client _session-id _operation _payload resolve-fn _reject)
+                   (setq resolve resolve-fn)))
                 ((symbol-function 'read-string)
                  (lambda (&rest _) "cockpit: renamed client")))
         (unwind-protect

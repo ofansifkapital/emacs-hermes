@@ -2759,18 +2759,15 @@ Several instances name the owner in the mode line, not the header (#148)."
         (kill-buffer origin)
         (kill-buffer foreign)))))
 
-(ert-deftest hermes-sessions-rename-fallback-retains-auth-guard ()
-  "The legacy missing-session fallback cannot write after owner retirement."
+(ert-deftest hermes-sessions-rename-rest-retains-auth-guard ()
+  "The cross-profile rename cannot write after owner retirement."
   (dolist (retired '(nil t))
     (let* ((hermes-instances '(("a" . "http://a.invalid")))
            (client (make-hermes-dashboard-transport-client
                     :base-url "http://a.invalid" :ready-p t))
-           (rpc (hermes--promise-make)) (auth (hermes--promise-make)) requests)
+           (auth (hermes--promise-make)) requests)
       (cl-letf (((symbol-function 'hermes-browser--existing-client) (lambda () client))
                 ((symbol-function 'read-string) (lambda (&rest _) "Exact title"))
-                ((symbol-function 'hermes-dashboard-transport-session-title)
-                 (lambda (_client &rest args)
-                   (hermes--promise-catch rpc (plist-get args :reject))))
                 ((symbol-function 'hermes-dashboard-transport-api-auth-async)
                  (lambda (&rest _) auth))
                 ((symbol-function 'hermes-dashboard-transport--http-json-request-async)
@@ -2784,10 +2781,10 @@ Several instances name the owner in the mode line, not the header (#148)."
                 ((symbol-function 'hermes-sessions--after-rename) #'ignore))
         (with-temp-buffer
           (hermes-browser-test--mutation-row 'hermes-sessions-mode)
-          (hermes-sessions--render '((sessions . (((id . "row/a") (title . "Original"))))))
+          (hermes-sessions--render
+           '((sessions . (((id . "row/a") (profile . "worker") (title . "Original"))))))
           (goto-char (point-min))
           (hermes-sessions-rename)
-          (hermes--promise-reject rpc "Session not found")
           (when retired (hermes-browser--next-request-generation))
           (hermes--promise-resolve auth '(:base-url "http://a.invalid"
                                          :session-token "synthetic"))
@@ -2796,7 +2793,7 @@ Several instances name the owner in the mode line, not the header (#148)."
             (should (equal (plist-get (car requests) :url)
                            "http://a.invalid/api/sessions/row%2Fa"))
             (should (equal (plist-get (car requests) :body)
-                           '((title . "Exact title"))))))))))
+                           '((title . "Exact title") (profile . "worker"))))))))))
 
 (ert-deftest hermes-browser-sibling-mutations-retain-consent-to-wire ()
   "Kanban delete retains consent through acquisition; workers use chat authority."
