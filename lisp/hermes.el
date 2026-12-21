@@ -3,10 +3,10 @@
 ;; Copyright (C) 2026  Thanos Apollo
 
 ;; Author: Thanos Apollo <public@thanosapollo.org>
-;; Maintainer: Yurii Tovarnov <jurystepanovich@gmail.com>
+;; Maintainer: ofansifkapital <ofansifkapital@users.noreply.github.com>
 ;; Assisted-by: Hermes:MoA
-;; Version: 0.9.6
-;; URL: https://github.com/yurii-tov/emacs-hermes
+;; Version: 2026.12.21.0
+;; URL: https://github.com/ofansifkapital/emacs-hermes
 ;; Keywords: tools, convenience
 ;; Package-Requires: ((emacs "29.1") (keymap-popup "0.4.0") (websocket "1.15") (markdown-mode "2.6"))
 

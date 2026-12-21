@@ -1,5 +1,91 @@
 #+title: emacs-hermes Changelog
 
+* Version 2026.12.21.0 (2026-12-21)
+
+  Hermes 1.0 support:
+
+  - The client speaks the Hermes 1.0 wire and needs Hermes Agent 1.0 or
+    later.  An older backend refuses the new chat request, and no session is
+    created there.
+  - Version numbers now follow the release date (YYYY.M.D.N).
+  - =/branch= and the Session menu's Branch work again: the child session
+    opens in its own chat, and the parent keeps its draft.
+  - =/compact= (also =/compress=, =z= and the menu entry) compresses the
+    session again.  The argument goes to the backend as typed (=--preview=,
+    =here N= or a topic), and the reply shows the backend's own report.
+  - Typing =/model NAME= switches the session's model again, read as the
+    Hermes TUI reads it: =--provider NAME= picks the provider and
+    =--reasoning LEVEL= sets the reasoning effort in the same step.
+    =--refresh= opens the picker and =--runtime= asks the backend's own
+    handler; any other flag prints the usage line and sends nothing.  A pick
+    made during a running turn applies from the next turn.
+  - Picking a model in a chat that already has a session switches it again,
+    with the expensive-model confirmation kept.  A model picked before the
+    first prompt goes with the new session only, so the "Pre-session
+    override failed" line is gone.
+  - Set directory, and the directory chosen for a new chat, reach the session
+    again; the header then shows the directory the server reports.
+  - Renaming the chat's session works again, and the title shown after each
+    turn is read from the server again.  Renaming another profile's session
+    from the Sessions browser is unchanged.
+  - Images pasted into the composer reach the session again: Send hands each
+    image straight to the session, with no separate web upload.  A refused
+    first image goes back to the queue; an uncertain one stays in image
+    recovery.
+  - The closing reply of a turn no longer goes missing when a background job
+    ends mid-turn.  The turn a background result opens now starts with that
+    job's card as one status line above the reply.
+  - Steering (=C-c C-s=) and interrupting a running turn work again,
+    including right after resuming a session whose turn is still running.
+  - =RET= during a running turn follows the backend's busy-input setting:
+    steer the turn, interrupt it with the new text, or queue the message as
+    before.
+  - A new chat is created with one request in the shape Hermes 1.0 takes,
+    instead of a refused request followed by a retry.
+
+  Other changes:
+
+  - The Sessions browser opens on the profile's stored sessions, newest
+    first and without cron runs; =l= lists the sessions open now and toggles
+    back, and =>= loads the next window in every stored view.
+  - The first column of the Sessions browser shows when a session started,
+    labelled Started, instead of a cut-off session id.
+  - =y= copies the session id at point in the Sessions list, in session
+    details and on a dashboard chat card.
+  - The chat header shows the session's reasoning effort when there is room
+    for it.  The brand glyph is gone from the header and from the
+    "Background #N done" line.
+  - While a turn runs, the rule above the composer opens with the Hermes
+    TUI's busy face and a verb that change every three seconds, and shows
+    the session title at its right end.  Set the busy indicator option to
+    =plain= for the former dot and =Running=.
+  - The Kanban task list shows each card's id.
+  - Kanban: =r= on the board or in task details sets a card's reasoning
+    effort, or "inherit" to clear it; the task list gains an Effort column
+    and task details an Effort line.
+  - Kanban: editing a card pre-fills Title and Priority by column name, so a
+    new or moved column no longer offers another cell's text.
+  - The Nix flake and every Nix hook are gone from the build.
+
+  Removed:
+
+  - Provider connect and provider accounts, from the chat menu, the main
+    menu and the command palette.  Connect providers with the Hermes CLI,
+    =hermes setup= or =hermes auth=.  The model picker now says when a
+    provider is not connected and sends nothing.
+  - The dashboard's provider-onboarding card.  When no provider credentials
+    are usable, the dashboard says so in one line and names =hermes setup=
+    and =hermes auth=.
+  - The toolset toggle and the configure wizard (=c=) on the Inventory page.
+    The Inventory still lists toolsets; configure them in Hermes itself.
+  - The instance-wide Subagents list (main menu =A=, Workers view =i=).  The
+    Workers view and its other keys stay.
+  - The chat's Token usage (=u=) and Session status (=t=) panels in the
+    Inspect menu.  Session details (=h=) and Context budget (=b=) stay
+    there.
+  - The headless prompts API for running a prompt without the UI.  There is
+    no replacement.
+
 * Version 0.9.6 (2026-12-03)
 
   - The dashboard binds =s= to =hermes-list-sessions=; =S= is now unbound
