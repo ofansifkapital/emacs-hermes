@@ -165,7 +165,9 @@ surface as `emacs'; RESOLVE and REJECT receive the result or error."
     hermes-dashboard-transport-session-cwd-set "session.cwd.set"
   "Set CLIENT's live SESSION-ID working directory to CWD.
 The gateway rejects changes while the session is busy.  RESOLVE and REJECT
-receive the updated session info or error."
+receive the updated session info or error.
+No Hermes 1.0 gateway serves this method; the workspace goes through
+`session.mutate' (see `hermes-chat--mutate-workspace')."
   :args (cwd) :session t)
 
 (hermes-dashboard-transport-define-rpc
